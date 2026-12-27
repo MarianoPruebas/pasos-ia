@@ -58,6 +58,21 @@ exports.run = async () => {
     assert.equal(de('b').decidible, true);
     fs.writeFileSync(res + '.uri', abiertas.map(u => u.toString(true)).join('\n') || 'no interceptado');
 
+    // Vista lateral: pulsar el icono recupera el diagrama cerrado
+    assert.deepEqual(api.lista(), [['A', 'Hecho'], ['A', 'Listo para revisar']]);
+    await vscode.commands.executeCommand('workbench.view.explorer');
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    await espera(2500);
+    assert.equal(api.panelAbierto(), false);
+    await vscode.commands.executeCommand('workbench.view.extension.pasos');
+    await espera(800);
+    assert.equal(api.panelAbierto(), true);
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    await espera(300);
+    assert.equal(api.panelAbierto(), false);
+    await vscode.commands.executeCommand('pasos.abrir', 'b');
+    assert.equal(api.panelAbierto(), true);
+
     // Actualización: GitHub simulado, instalación real en el perfil aislado.
     const vsix = fs.readFileSync(process.env.PASOS_VSIX), mensajes = [];
     const digest = 'sha256:' + require('node:crypto').createHash('sha256').update(vsix).digest('hex');

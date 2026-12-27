@@ -15,6 +15,20 @@ function dentro(raiz: string, archivo: string): string | undefined {
   return rel && rel.split(path.sep)[0] !== '..' && !path.isAbsolute(rel) ? abs : undefined;
 }
 
+/** Icono y texto de un paso en la vista lateral. Usa los mismos nombres que el diagrama (media/panel.js). */
+function resumir(p: Paso, bloqueado: boolean): [icono: string, texto: string, color?: string] {
+  switch (p.estado) {
+    case 'hecho': return ['check', 'Hecho', 'charts.green'];
+    case 'omitido': return ['dash', 'Omitido'];
+    case 'cambios': return ['edit', 'Cambios pedidos', 'charts.yellow'];
+    case 'preparando_guia': return ['sync', 'Claude prepara tu guía', 'charts.blue'];
+    case 'aceptado': return p.ejecutor === 'sesion' ? ['arrow-right', 'Falta iniciar la otra sesión', 'charts.yellow'] : ['check', 'Aceptado, en cola', 'charts.blue'];
+    case 'en_desarrollo': return esDeHumano(p) ? ['person', 'Te toca a ti', 'charts.yellow'] : ['sync', 'En desarrollo', 'charts.blue'];
+  }
+  if (bloqueado) return ['lock', 'Bloqueado'];
+  return p.esperando ? ['bell-dot', 'Espera tu aprobación', 'charts.yellow'] : ['circle-large-outline', 'Listo para revisar'];
+}
+
 function guiaMarkdown(p: Paso): string {
   const partes = [`# ${p.titulo}`, p.guia!.texto];
   if (p.comprobacion) partes.push('## Cómo se comprueba', p.comprobacion);
@@ -34,6 +48,9 @@ export function activate(ctx: vscode.ExtensionContext) {
   let anterior = '';
   let planVisto: string | undefined;
   let avisado = '';
+  let panelListo = false;
+  /** Paso que hay que seleccionar en el diagrama cuando esté cargado. */
+  let elegir: string | undefined;
 
   const barra = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 10);
   barra.command = 'pasos.abrir';
@@ -131,17 +148,45 @@ export function activate(ctx: vscode.ExtensionContext) {
       vscode.Uri.from({ scheme: 'pasos-guia', path: `/${plan.id}-${paso.revision}/Guía de ${paso.id}.md`, query: paso.id }));
   }
 
-  function abrir() {
-    if (panel) return panel.reveal(undefined, true);
+  type PasoVisto = NonNullable<ReturnType<typeof vista>['plan']>['pasos'][number];
+  const cambiaLista = new vscode.EventEmitter<void>();
+  const pasosLista = () => { try { return vista().plan?.pasos ?? []; } catch { return []; } };
+  const lista = vscode.window.createTreeView<PasoVisto>('pasos.lista', { treeDataProvider: {
+    onDidChangeTreeData: cambiaLista.event,
+    getChildren: p => p ? [] : pasosLista(),
+    getTreeItem: p => {
+      const [icono, texto, color] = resumir(p, p.faltan.length > 0);
+      const item = new vscode.TreeItem(p.titulo);
+      item.id = p.id;
+      item.description = texto;
+      item.tooltip = `${p.titulo}: ${texto}`;
+      item.iconPath = new vscode.ThemeIcon(icono, color ? new vscode.ThemeColor(color) : undefined);
+      item.command = { command: 'pasos.abrir', title: 'Ver en el diagrama', arguments: [p.id] };
+      return item;
+    },
+  } });
+  // Al pulsar el icono se abre también el diagrama. Al arrancar no: VS Code restaura la vista que quedó abierta.
+  const inicio = Date.now();
+  ctx.subscriptions.push(cambiaLista, lista, lista.onDidChangeVisibility(e => {
+    if (e.visible && Date.now() - inicio > 3000 && pasosLista().length) abrir();
+  }));
+
+  function abrir(id?: unknown) {
+    if (typeof id === 'string') elegir = id;
+    if (panel) {
+      panel.reveal(undefined, true);
+      return refrescar(true);
+    }
+    panelListo = false;
     panel = vscode.window.createWebviewPanel('pasos', 'Pasos IA',
       { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },
       { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [vscode.Uri.joinPath(ctx.extensionUri, 'media')] });
     const w = panel.webview;
     const uri = (f: string) => w.asWebviewUri(vscode.Uri.joinPath(ctx.extensionUri, 'media', f));
     const nonce = randomBytes(16).toString('hex');
-    panel.onDidDispose(() => { panel = undefined; });
+    panel.onDidDispose(() => { panel = undefined; panelListo = false; });
     w.onDidReceiveMessage(m => {
-      if (m.tipo === 'listo') refrescar(true);
+      if (m.tipo === 'listo') { panelListo = true; refrescar(true); }
       if (m.tipo === 'activar') void vscode.commands.executeCommand('pasos.activar');
       if (m.tipo === 'orden') void intentar(() => mandar(m.orden));
       if (m.tipo === 'abrirSesion') void intentar(() => abrirSesion(m.id));
@@ -167,7 +212,13 @@ export function activate(ctx: vscode.ExtensionContext) {
     if (json === anterior && !forzar) return;
     const inicial = anterior === '';
     anterior = json;
-    void panel?.webview.postMessage(v);
+    if (panel && panelListo) {
+      void panel.webview.postMessage({ ...v, elegir });
+      elegir = undefined;
+    }
+    cambiaLista.fire();
+    lista.description = v.plan ? `${v.plan.pasos.filter(terminado).length} de ${v.plan.pasos.length}` : undefined;
+    void vscode.commands.executeCommand('setContext', 'pasos.activo', v.activo);
 
     if (!v.activo) { barra.hide(); return; }
     const pasos = v.plan?.pasos ?? [];
@@ -191,15 +242,15 @@ export function activate(ctx: vscode.ExtensionContext) {
     if (clave) avisado = clave;
   }
 
-  const comando = (id: string, f: (r: string) => unknown) =>
-    ctx.subscriptions.push(vscode.commands.registerCommand(id, async () => {
+  const comando = (id: string, f: (r: string, arg?: unknown) => unknown) =>
+    ctx.subscriptions.push(vscode.commands.registerCommand(id, async (arg?: unknown) => {
       const r = raiz();
       if (!r) return void vscode.window.showWarningMessage('Abre primero la carpeta de un proyecto.');
-      await intentar(() => f(r));
+      await intentar(() => f(r, arg));
       refrescar(true);
     }));
 
-  comando('pasos.abrir', abrir);
+  comando('pasos.abrir', (_, id) => abrir(id));
   comando('pasos.activar', async r => {
     const hayNode = await new Promise<boolean>(ok => execFile('node', ['--version'], e => ok(!e)));
     if (!hayNode) throw new Error('hace falta Node.js 18 o posterior. Instálalo desde nodejs.org y reinicia VS Code.');
@@ -273,5 +324,5 @@ export function activate(ctx: vscode.ExtensionContext) {
   const reloj = setInterval(refrescar, 500);
   ctx.subscriptions.push({ dispose: () => clearInterval(reloj) });
 
-  return { vista, mandar, abrirSesion, abrirFragmento, verGuia, buscarSiToca, panelAbierto: () => !!panel };
+  return { vista, mandar, abrirSesion, abrirFragmento, verGuia, buscarSiToca, lista: () => pasosLista().map(p => [p.titulo, resumir(p, p.faltan.length > 0)[1]]), panelAbierto: () => !!panel };
 }

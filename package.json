@@ -2,7 +2,7 @@
   "name": "pasos-ia",
   "displayName": "Pasos IA",
   "description": "Muestra el plan de Claude Code como un diagrama y te deja aprobar cada paso y elegir quién lo hace: el agente, otra sesión o tú.",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "publisher": "local",
   "private": true,
   "license": "UNLICENSED",
@@ -31,7 +31,8 @@
       {
         "command": "pasos.abrir",
         "title": "Abrir diagrama",
-        "category": "Pasos IA"
+        "category": "Pasos IA",
+        "icon": "$(type-hierarchy)"
       },
       {
         "command": "pasos.pausa",
@@ -59,6 +60,50 @@
           "description": "Busca versiones nuevas de Pasos IA en GitHub cada 6 horas. Nunca las instala sin preguntarte."
         }
       }
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "pasos",
+          "title": "Pasos IA",
+          "icon": "media/icono.svg"
+        }
+      ]
+    },
+    "views": {
+      "pasos": [
+        {
+          "id": "pasos.lista",
+          "name": "Plan",
+          "icon": "media/icono.svg"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "pasos.lista",
+        "when": "workspaceFolderCount == 0",
+        "contents": "Abre la carpeta de un proyecto para usar Pasos IA.\n[Abrir carpeta](command:vscode.openFolder)"
+      },
+      {
+        "view": "pasos.lista",
+        "when": "workspaceFolderCount != 0 && !pasos.activo",
+        "contents": "Pasos IA no está activado en este proyecto.\n[Activar en este proyecto](command:pasos.activar)"
+      },
+      {
+        "view": "pasos.lista",
+        "when": "pasos.activo",
+        "contents": "Todavía no hay un plan. Abre una conversación nueva de Claude Code y pídele un desarrollo."
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "pasos.abrir",
+          "when": "view == pasos.lista && pasos.activo",
+          "group": "navigation"
+        }
+      ]
     }
   },
   "scripts": {

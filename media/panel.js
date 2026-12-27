@@ -235,6 +235,8 @@
     if (plan.id !== planId) { planId = plan.id; elegido = undefined; menuDe = undefined; ultimaEspera = undefined; }
     const espera = plan.pasos.find(p => situacion(p) === 'espera');
     if (espera && ultimaEspera !== espera.id + espera.revision) { elegido = espera.id; ultimaEspera = espera.id + espera.revision; }
+    const pedido = datos.elegir;
+    if (pedido) { elegido = pedido; delete datos.elegir; }
     const p = plan.pasos.find(x => x.id === elegido) ?? plan.pasos[0];
     elegido = p.id;
     const hechos = plan.pasos.filter(x => x.estado === 'hecho' || x.estado === 'omitido').length;
@@ -242,6 +244,7 @@
       ...(aviso ? [aviso] : []), el('main', {}, diagrama(plan.pasos), detalle(plan, p)));
     const z = app.querySelector('.zona');
     z.scrollLeft = sx; z.scrollTop = sy;
+    if (pedido) document.getElementById(`caja-${p.id}`).scrollIntoView({ block: 'nearest', inline: 'nearest' });
     const det = app.querySelector('.detalle');
     det.dataset.id = p.id;
     if (pasoAntes === p.id) det.scrollTop = sd;
