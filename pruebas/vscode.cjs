@@ -58,6 +58,31 @@ exports.run = async () => {
     assert.equal(de('b').decidible, true);
     fs.writeFileSync(res + '.uri', abiertas.map(u => u.toString(true)).join('\n') || 'no interceptado');
 
+    // Actualización: GitHub simulado, instalación real en el perfil aislado.
+    const vsix = fs.readFileSync(process.env.PASOS_VSIX), mensajes = [];
+    const digest = 'sha256:' + require('node:crypto').createHash('sha256').update(vsix).digest('hex');
+    const fetchReal = globalThis.fetch;
+    const errores = [];
+    vscode.window.showErrorMessage = async m => { errores.push(m); };
+    let consultas = 0;
+    globalThis.fetch = async u => String(u).startsWith('https://api.github.com/') ? (consultas++, Response.json({ tag_name: 'v9.9.9', html_url: 'https://github.com/x', assets: [
+      { name: 'pasos-ia.vsix', browser_download_url: 'https://github.com/MarianoPruebas/pasos-ia/releases/download/v9.9.9/pasos-ia.vsix', digest }] })) : new Response(vsix);
+    const instaladas = () => fs.readdirSync(process.env.PASOS_EXT).filter(f => f.startsWith('local.pasos-ia'));
+    let respuesta = 'Omitir esta versión';
+    vscode.window.showInformationMessage = async m => { mensajes.push(m); return /versión nueva/.test(m) ? respuesta : undefined; };
+    api.buscarSiToca();
+    await espera(300);
+    api.buscarSiToca(); // hace menos de 6 horas: no vuelve a consultar
+    await espera(300);
+    assert.deepEqual([consultas, mensajes.length, instaladas().length], [1, 1, 0]);
+    respuesta = 'Actualizar';
+    await vscode.commands.executeCommand('pasos.actualizar');
+    assert.deepEqual(errores, []);
+    assert.match(mensajes.at(-1), /9\.9\.9 instalado/);
+    assert.equal(instaladas().length, 1);
+    globalThis.fetch = fetchReal;
+    vscode.window.showInformationMessage = async (m, o, b) => b;
+
     await vscode.commands.executeCommand('pasos.pausa');
     assert.equal(api.vista().pausa, true);
     await vscode.commands.executeCommand('pasos.desactivar');

@@ -5,6 +5,9 @@ import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { Orden, Paso, Plan, archivosComunes, bloqueos, enMarcha, enPausa, esDeHumano, leerPlan, ordenar, rutaPausa, terminado } from './nucleo';
 import { actualizar, conectar, desconectar, estaActivo } from './proyecto';
+import { Version, buscarVersion, descargar } from './version';
+
+const CADA_MS = 6 * 3600_000;
 
 /** Ruta absoluta de un archivo del proyecto; undefined si apunta fuera. */
 function dentro(raiz: string, archivo: string): string | undefined {
@@ -61,7 +64,7 @@ export function activate(ctx: vscode.ExtensionContext) {
   }
 
   async function intentar(f: () => unknown) {
-    try { await f(); } catch (e) { void vscode.window.showErrorMessage(`Pasos IA: ${(e as Error).message}`); }
+    try { await f(); } catch (e) { void vscode.window.showErrorMessage(`Pasos IA: ${e instanceof Error ? e.message : String(e)}`); }
   }
 
   function pasoActual(id: string): { r: string; plan: Plan; paso: Paso } {
@@ -220,6 +223,48 @@ export function activate(ctx: vscode.ExtensionContext) {
     if (si) desconectar(r);
   });
 
+  /** Instala la versión publicada. Solo se llama cuando el usuario pulsa "Actualizar". */
+  async function instalar(v: Version) {
+    await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Actualizando Pasos IA a ${v.version}` }, async () => {
+      const datos = await descargar(v);
+      // globalStorageUri no es de tipo "file", el único que admite la instalación.
+      const archivo = vscode.Uri.file(path.join(ctx.globalStorageUri.fsPath, `pasos-ia-${v.version}.vsix`));
+      await vscode.workspace.fs.createDirectory(ctx.globalStorageUri);
+      await vscode.workspace.fs.writeFile(archivo, datos);
+      try { await vscode.commands.executeCommand('workbench.extensions.installExtension', archivo); } finally { await vscode.workspace.fs.delete(archivo); }
+    });
+    const recargar = await vscode.window.showInformationMessage(
+      `Pasos IA ${v.version} instalado. Recarga VS Code y abre conversaciones nuevas de Claude Code. Al recargar se interrumpe lo que Claude esté haciendo.`, 'Recargar ahora');
+    if (recargar) await vscode.commands.executeCommand('workbench.action.reloadWindow');
+  }
+
+  async function buscarActualizacion(manual: boolean) {
+    const actual = String(ctx.extension.packageJSON.version);
+    await ctx.globalState.update('ultimaBusqueda', Date.now());
+    const v = await buscarVersion(actual);
+    if (!v) {
+      if (manual) void vscode.window.showInformationMessage(`Pasos IA ${actual} es la última versión.`);
+      return;
+    }
+    if (!manual && ctx.globalState.get('versionOmitida') === v.version) return;
+    const x = await vscode.window.showInformationMessage(`Hay una versión nueva de Pasos IA: ${v.version} (tienes la ${actual}).`, 'Actualizar', 'Ver cambios', 'Omitir esta versión');
+    if (x === 'Actualizar') await instalar(v);
+    if (x === 'Ver cambios') await vscode.env.openExternal(vscode.Uri.parse(v.notas));
+    if (x === 'Omitir esta versión') await ctx.globalState.update('versionOmitida', v.version);
+  }
+  ctx.subscriptions.push(vscode.commands.registerCommand('pasos.actualizar', () => intentar(() => buscarActualizacion(true))));
+
+  /** Búsqueda automática. La hora se comparte entre ventanas, y sin conexión no molesta. */
+  function buscarSiToca() {
+    if (!vscode.workspace.getConfiguration('pasos').get('buscarActualizaciones', true)) return;
+    if (Date.now() - ctx.globalState.get('ultimaBusqueda', 0) < CADA_MS) return;
+    buscarActualizacion(false).catch(e => console.warn('Pasos IA, actualizaciones:', (e as Error).message));
+  }
+  if (ctx.extensionMode === vscode.ExtensionMode.Production) {
+    const primera = setTimeout(buscarSiToca, 15_000), siguientes = setInterval(buscarSiToca, 30 * 60_000);
+    ctx.subscriptions.push({ dispose: () => { clearTimeout(primera); clearInterval(siguientes); } });
+  }
+
   const r = raiz();
   if (r && estaActivo(r)) {
     try { actualizar(r, dist); } catch (e) { void vscode.window.showErrorMessage(`Pasos IA: ${(e as Error).message}`); }
@@ -228,5 +273,5 @@ export function activate(ctx: vscode.ExtensionContext) {
   const reloj = setInterval(refrescar, 500);
   ctx.subscriptions.push({ dispose: () => clearInterval(reloj) });
 
-  return { vista, mandar, abrirSesion, abrirFragmento, verGuia, panelAbierto: () => !!panel };
+  return { vista, mandar, abrirSesion, abrirFragmento, verGuia, buscarSiToca, panelAbierto: () => !!panel };
 }

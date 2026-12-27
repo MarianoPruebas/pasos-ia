@@ -7,11 +7,15 @@ Muestra el plan de Claude Code como un diagrama de cajitas dentro de VS Code. Ap
 Necesitas [Node.js](https://nodejs.org) 18 o posterior, VS Code 1.94 o posterior y una cuenta de Claude de pago o de Anthropic Console.
 
 1. **Claude Code:** en VS Code pulsa `Ctrl+Shift+X`, busca "Claude Code" (de Anthropic) e instálalo. Ábrelo con el icono de Claude, arriba a la derecha del editor, e inicia sesión.
-2. **Pasos IA:** en la vista de Extensiones abre el menú `...`, elige **Instalar desde VSIX...** y selecciona `pasos-ia.vsix`.
+2. **Pasos IA:** descarga `pasos-ia.vsix` de la [última versión](https://github.com/MarianoPruebas/pasos-ia/releases/latest). En la vista de Extensiones abre el menú `...`, elige **Instalar desde VSIX...** y selecciona `pasos-ia.vsix`.
 
 ## Actualizar
 
-Instala el `.vsix` nuevo encima, recarga VS Code y abre conversaciones nuevas de Claude Code.
+Desde la versión 0.5, Pasos IA busca versiones nuevas en GitHub cada 6 horas y te avisa. Pulsa **Actualizar**, recarga VS Code y abre conversaciones nuevas de Claude Code. Nunca instala nada sin preguntarte.
+
+- Para buscar en el momento: **Pasos IA: Buscar actualizaciones**.
+- Para no buscar automáticamente: desactiva `pasos.buscarActualizaciones` en los ajustes de VS Code.
+- A mano: instala el `.vsix` nuevo encima.
 
 ## Uso
 
@@ -62,3 +66,9 @@ Cada persona debe activar Pasos IA en su copia del proyecto. Si no todo el equip
 ## Desarrollo
 
 Con Node.js 22.18 o posterior: `npm install`, `npm test` y `npm run package` (genera `pasos-ia.vsix`).
+
+Para publicar una versión:
+
+1. Sube el número en `package.json`, `package-lock.json` y `src/servidor.ts`, y ejecuta `npm run package`.
+2. Crea una Release en el repositorio indicado en `src/version.ts`, que debe ser público. La etiqueta debe ser el mismo número, por ejemplo `v0.5.0`; si no coinciden, el aviso de actualización se repetirá.
+3. Adjunta `pasos-ia.vsix` y publícala como versión final, no como borrador ni "pre-release".
