@@ -1,16 +1,32 @@
 (() => {
   const vscode = acquireVsCodeApi();
   const app = document.getElementById('app');
-  const ANCHO = 210, ALTO = 104, HUECO_X = 70, HUECO_Y = 28, MARGEN = 24;
+  const HUECO = 28, MARGEN = 24;
   const TEXTO = {
-    hecho: ['✓', 'Hecho'], en_desarrollo: ['●', 'En desarrollo'], cambios: ['✎', 'Cambios pedidos'],
-    omitido: ['–', 'Omitido'], espera: ['?', 'Espera tu aprobación'], aceptado: ['✓', 'Aceptado, en cola'],
-    sin_abrir: ['→', 'Falta iniciar la otra sesión'], preparando_guia: ['●', 'Claude prepara tu guía'], tuyo: ['!', 'Te toca a ti'],
-    listo: ['○', 'Listo para revisar'], bloqueado: ['·', 'Bloqueado'],
+    hecho: ['check', 'Hecho'], en_desarrollo: ['giro', 'En desarrollo'], cambios: ['lapiz', 'Cambios pedidos'],
+    omitido: ['raya', 'Omitido'], espera: ['campana', 'Espera tu aprobación'], aceptado: ['reloj', 'Aceptado, en cola'],
+    sin_abrir: ['flecha', 'Falta iniciar la otra sesión'], preparando_guia: ['giro', 'Claude prepara tu guía'], tuyo: ['aviso', 'Te toca a ti'],
+    listo: ['circulo', 'Listo para revisar'], bloqueado: ['candado', 'Bloqueado'],
+  };
+  // Trazos sobre una cuadrícula de 16 × 16.
+  const ICONOS = {
+    check: 'M3 8.5l3.2 3.2L13 4.8', giro: 'M13 8a5 5 0 1 1-1.6-3.7M13 2.2v2.9h-2.9', lapiz: 'M3 13l.7-2.8L10.8 3 13 5.2l-7.2 7.1z',
+    raya: 'M4 8h8', campana: 'M3 12h10l-1-1.5V7a4 4 0 0 0-8 0v3.5zM7 14h2', reloj: 'M8 2.5a5.5 5.5 0 1 1 0 11a5.5 5.5 0 0 1 0-11zM8 5v3l2 1.5',
+    flecha: 'M3 8h9M8.5 4.5L12 8l-3.5 3.5', candado: 'M4 7.5h8V13H4zM5.5 7.5v-2a2.5 2.5 0 0 1 5 0v2', circulo: 'M8 3a5 5 0 1 1 0 10A5 5 0 0 1 8 3z',
+    aviso: 'M8 3v6M8 12v.6', agente: 'M3.5 6h9v6.5h-9zM8 6V3.5M6 8.7v1M10 8.7v1', sesion: 'M2.5 3.5h11V11H7l-3 2.5V11H2.5z',
+    humano: 'M8 2.8a2.4 2.4 0 1 1 0 4.8a2.4 2.4 0 0 1 0-4.8zM3.5 13.5c0-2.6 2-4 4.5-4s4.5 1.4 4.5 4',
+    guia: 'M8 4.5C6.5 3.3 4.5 3 2.5 3.2v9c2-.2 4 .1 5.5 1.3 1.5-1.2 3.5-1.5 5.5-1.3v-9C11.5 3 9.5 3.3 8 4.5zM8 4.5v9',
   };
   let datos, elegido, ultimaEspera, planId, menuDe;
+  /** Paso cuyo camino se resalta: solo si lo ha elegido el usuario. */
+  let camino;
+  /** Paso (con su revisión) para el que se está escribiendo la petición de cambios. */
+  let pidiendo;
+  let zoom, tamano, arrastre;
+  let prefs;
+  let antesPorId = new Map();
   const borradores = {}, elecciones = {};
-  const QUIEN = { agente: 'Agente', sesion: 'Otra sesión', humano: 'Tú', guia: 'Tú, con guía' };
+  const QUIEN = { agente: 'Este agente', sesion: 'Otra sesión de Claude', humano: 'Tú', guia: 'Tú, con código y guía' };
   const OPCIONES = [
     ['agente', 'Este agente', 'Sigue la conversación que hizo el plan.'],
     ['sesion', 'Otra sesión de Claude', 'Se abre una pestaña nueva solo para este paso.'],
@@ -33,50 +49,104 @@
     return e;
   }
 
-  // Columnas según las dependencias; dentro de cada una, orden según la posición de los padres.
+  const icono = (nombre, clase = '') => {
+    const s = svg('svg', { viewBox: '0 0 16 16', width: 16, height: 16, class: `icono ${clase}`, 'aria-hidden': 'true' });
+    s.append(svg('path', { d: ICONOS[nombre] }));
+    return s;
+  };
+
+  // Niveles según las dependencias (columnas, o filas en vertical); dentro de cada uno, orden según la posición de los padres.
   function colocar(pasos) {
+    const v = prefs.vertical, an = 210, al = prefs.compacta ? 38 : 104;
+    const [largo, grueso, separa] = v ? [al, an, 44] : [an, al, 70];
     const porId = new Map(pasos.map(p => [p.id, p])), nivel = new Map();
     const n = p => {
       if (!nivel.has(p.id)) nivel.set(p.id, p.depende_de.length ? 1 + Math.max(...p.depende_de.map(d => n(porId.get(d)))) : 0);
       return nivel.get(p.id);
     };
-    const cols = [];
-    pasos.forEach(p => (cols[n(p)] ??= []).push(p));
-    const alto = Math.max(...cols.map(c => c.length)) * (ALTO + HUECO_Y) - HUECO_Y;
-    const pos = new Map();
-    cols.forEach((c, i) => {
-      const media = p => p.depende_de.length ? p.depende_de.reduce((s, d) => s + pos.get(d).y, 0) / p.depende_de.length : 0;
+    const niveles = [];
+    pasos.forEach(p => (niveles[n(p)] ??= []).push(p));
+    const total = Math.max(...niveles.map(c => c.length)) * (grueso + HUECO) - HUECO;
+    const lado = new Map(), pos = new Map();
+    niveles.forEach((c, i) => {
+      const media = p => p.depende_de.length ? p.depende_de.reduce((s, d) => s + lado.get(d), 0) / p.depende_de.length : 0;
       if (i) c.sort((a, b) => media(a) - media(b));
-      const y0 = MARGEN + (alto - (c.length * (ALTO + HUECO_Y) - HUECO_Y)) / 2;
-      c.forEach((p, j) => pos.set(p.id, { x: MARGEN + i * (ANCHO + HUECO_X), y: y0 + j * (ALTO + HUECO_Y) }));
+      const inicio = MARGEN + (total - (c.length * (grueso + HUECO) - HUECO)) / 2;
+      c.forEach((p, j) => {
+        const eje = MARGEN + i * (largo + separa), cruz = inicio + j * (grueso + HUECO);
+        lado.set(p.id, cruz);
+        pos.set(p.id, v ? { x: cruz, y: eje } : { x: eje, y: cruz });
+      });
     });
-    return { pos, ancho: MARGEN * 2 + cols.length * (ANCHO + HUECO_X) - HUECO_X, alto: alto + MARGEN * 2 };
+    const ejeTotal = niveles.length * (largo + separa) - separa;
+    return { pos, an, al, ancho: MARGEN * 2 + (v ? total : ejeTotal), alto: MARGEN * 2 + (v ? ejeTotal : total) };
+  }
+
+  /** El paso, todo lo que necesita y todo lo que depende de él. */
+  function relacionados(pasos, id) {
+    const r = new Set([id]), porId = new Map(pasos.map(p => [p.id, p]));
+    const subir = x => porId.get(x).depende_de.forEach(d => { if (!r.has(d)) { r.add(d); subir(d); } });
+    subir(id);
+    const abajo = new Set([id]);
+    for (let n = 0; n !== abajo.size;) {
+      n = abajo.size;
+      for (const p of pasos) if (p.depende_de.some(d => abajo.has(d))) abajo.add(p.id);
+    }
+    return { arriba: r, abajo, todos: new Set([...r, ...abajo]) };
+  }
+
+  function elegir(id, resaltar = true) {
+    camino = resaltar ? id : undefined;
+    elegido = id;
+    menuDe = undefined;
+    pintar();
   }
 
   function diagrama(pasos) {
-    const { pos, ancho, alto } = colocar(pasos);
+    const { pos, an, al, ancho, alto } = colocar(pasos);
+    tamano = { ancho, alto };
+    const rel = camino && relacionados(pasos, camino);
     const lienzo = el('div', { className: 'lienzo' });
     lienzo.style.width = ancho + 'px';
     lienzo.style.height = alto + 'px';
     const s = svg('svg', { width: ancho, height: alto, 'aria-hidden': 'true' });
-    const defs = svg('defs', {}), m = svg('marker', { id: 'flecha', viewBox: '0 0 8 8', refX: 7, refY: 4, markerWidth: 7, markerHeight: 7, orient: 'auto' });
-    m.append(svg('path', { d: 'M0 0L8 4L0 8z', class: 'punta' }));
-    defs.append(m);
-    s.append(defs);
-    for (const p of pasos) for (const d of p.depende_de) {
-      const a = pos.get(d), b = pos.get(p.id), x1 = a.x + ANCHO, y1 = a.y + ALTO / 2, x2 = b.x - 2, y2 = b.y + ALTO / 2;
-      s.append(svg('path', { d: `M${x1} ${y1}C${x1 + 35} ${y1} ${x2 - 35} ${y2} ${x2} ${y2}`, class: 'linea', 'marker-end': 'url(#flecha)' }));
+    const defs = svg('defs', {});
+    for (const [id, clase] of [['flecha', 'punta'], ['flecha-camino', 'punta camino']]) {
+      const m = svg('marker', { id, viewBox: '0 0 8 8', refX: 7, refY: 4, markerWidth: 7, markerHeight: 7, markerUnits: 'userSpaceOnUse', orient: 'auto' });
+      m.append(svg('path', { d: 'M0 0L8 4L0 8z', class: clase }));
+      defs.append(m);
     }
+    s.append(defs);
+    const lineas = [];
+    for (const p of pasos) for (const d of p.depende_de) {
+      const a = pos.get(d), b = pos.get(p.id);
+      let trazo;
+      if (prefs.vertical) {
+        const x1 = a.x + an / 2, y1 = a.y + al, x2 = b.x + an / 2, y2 = b.y - 2;
+        trazo = `M${x1} ${y1}C${x1} ${y1 + 24} ${x2} ${y2 - 24} ${x2} ${y2}`;
+      } else {
+        const x1 = a.x + an, y1 = a.y + al / 2, x2 = b.x - 2, y2 = b.y + al / 2;
+        trazo = `M${x1} ${y1}C${x1 + 35} ${y1} ${x2 - 35} ${y2} ${x2} ${y2}`;
+      }
+      const dentro = rel && ((rel.arriba.has(d) && rel.arriba.has(p.id)) || (rel.abajo.has(d) && rel.abajo.has(p.id)));
+      lineas.push([dentro, svg('path', { d: trazo, class: `linea${dentro ? ' camino' : rel ? ' lejos' : ''}`, 'marker-end': `url(#flecha${dentro ? '-camino' : ''})` })]);
+    }
+    // Las resaltadas, encima.
+    s.append(...lineas.sort((a, b) => !!a[0] - !!b[0]).map(l => l[1]));
     lienzo.append(s);
     for (const p of pasos) {
-      const sit = situacion(p), [icono, etiqueta] = TEXTO[sit], { x, y } = pos.get(p.id);
-      const quien = p.ejecutor && (sit === 'hecho' || sit === 'en_desarrollo') ? ` · ${QUIEN[p.ejecutor]}` : '';
+      const sit = situacion(p), [dibujo, etiqueta] = TEXTO[sit], { x, y } = pos.get(p.id);
+      const quien = p.ejecutor ? icono(p.ejecutor, 'quien') : null;
+      const estado = `${etiqueta}${p.ejecutor ? `. Lo hace: ${QUIEN[p.ejecutor]}` : ''}`;
       const cuerpo = el('button', {
-        className: 'cuerpo', id: `caja-${p.id}`, title: p.titulo, onclick: () => { elegido = p.id; menuDe = undefined; pintar(); },
-      }, el('span', { className: 'titulo', textContent: p.titulo }),
-        p.comprobacion ? el('span', { className: 'prueba', title: `Cómo se comprueba: ${p.comprobacion}`, textContent: `Prueba: ${p.comprobacion}` }) : null,
-        el('span', { className: 'estado', textContent: `${icono} ${etiqueta}${quien}` }));
-      cuerpo.dataset.id = p.id;
+        className: 'cuerpo', id: `caja-${p.id}`, title: `${p.titulo}\n${estado}${p.comprobacion ? `\nSe comprueba: ${p.comprobacion}` : ''}`,
+        onclick: () => elegir(p.id, camino !== p.id),
+      });
+      cuerpo.setAttribute('aria-label', `${p.titulo}. ${estado}`);
+      if (prefs.compacta) cuerpo.append(icono(dibujo, 'marca'), el('span', { className: 'titulo', textContent: p.titulo }), ...(quien ? [quien] : []));
+      else cuerpo.append(el('span', { className: 'titulo', textContent: p.titulo }),
+        ...(p.comprobacion ? [el('span', { className: 'prueba', textContent: `Prueba: ${p.comprobacion}` })] : []),
+        el('span', { className: 'estado' }, icono(dibujo, 'marca'), el('span', { textContent: etiqueta }), quien));
       cuerpo.setAttribute('aria-pressed', String(p.id === elegido));
       const mas = el('button', {
         className: 'mas', id: `mas-${p.id}`, title: 'Opciones del paso', textContent: '▾',
@@ -85,11 +155,91 @@
       mas.setAttribute('aria-label', `Opciones de ${p.titulo}`);
       mas.setAttribute('aria-haspopup', 'menu');
       mas.setAttribute('aria-expanded', String(menuDe === p.id));
-      const caja = el('div', { className: `caja ${sit}${p.id === elegido ? ' elegida' : ''}` }, cuerpo, mas);
-      Object.assign(caja.style, { left: x + 'px', top: y + 'px', width: ANCHO + 'px', height: ALTO + 'px' });
+      const clases = ['caja', sit];
+      if (prefs.compacta) clases.push('compacta');
+      if (p.id === elegido) clases.push('elegida');
+      if (rel && !rel.todos.has(p.id)) clases.push('lejos');
+      if (antesPorId.get(p.id) === 'bloqueado' && sit !== 'bloqueado') clases.push('desbloqueada');
+      const caja = el('div', { className: clases.join(' ') }, cuerpo, mas);
+      Object.assign(caja.style, { left: x + 'px', top: y + 'px', width: an + 'px', height: al + 'px' });
       lienzo.append(caja);
     }
-    return el('div', { className: 'zona' }, lienzo);
+    antesPorId = new Map(pasos.map(p => [p.id, situacion(p)]));
+    return el('div', { className: 'zona' }, el('div', { className: 'marco' }, lienzo));
+  }
+
+  const limitar = (n, min, max) => Math.min(max, Math.max(min, n));
+  const zona = () => app.querySelector('.zona');
+
+  function aplicarZoom() {
+    const marco = app.querySelector('.marco');
+    if (!marco) return;
+    marco.style.width = tamano.ancho * zoom + 'px';
+    marco.style.height = tamano.alto * zoom + 'px';
+    marco.firstChild.style.transform = `scale(${zoom})`;
+    document.getElementById('ctl-cien').textContent = `${Math.round(zoom * 100)} %`;
+  }
+  /** Cambia el zoom sin mover el punto (x, y) de la zona visible; sin punto, su centro. */
+  function ponerZoom(nuevo, x, y) {
+    const z = zona();
+    x ??= z.clientWidth / 2;
+    y ??= z.clientHeight / 2;
+    const px = (z.scrollLeft + x) / zoom, py = (z.scrollTop + y) / zoom;
+    cerrarMenu(false);
+    zoom = limitar(nuevo, 0.25, 2);
+    aplicarZoom();
+    z.scrollLeft = px * zoom - x;
+    z.scrollTop = py * zoom - y;
+  }
+  function ajustar(minimo) {
+    const z = zona();
+    zoom = z.clientWidth ? limitar(Math.min(z.clientWidth / tamano.ancho, (z.clientHeight - 52) / tamano.alto), minimo, 1) : 1;
+    aplicarZoom();
+  }
+
+  function guardarPrefs(cambio) {
+    Object.assign(prefs, cambio);
+    vscode.postMessage({ tipo: 'preferencias', prefs });
+  }
+  function controles() {
+    const b = (id, textContent, title, onclick, pulsado) => {
+      const e = el('button', { id: `ctl-${id}`, textContent, title, onclick });
+      e.setAttribute('aria-label', title);
+      if (pulsado !== undefined) e.setAttribute('aria-pressed', String(pulsado));
+      return e;
+    };
+    const cambiar = clave => () => { guardarPrefs({ [clave]: !prefs[clave] }); zoom = undefined; pintar(); };
+    const c = el('div', { className: 'controles' },
+      b('menos', '−', 'Alejar', () => ponerZoom(zoom / 1.2)), b('cien', '100 %', 'Volver al 100 %', () => ponerZoom(1)),
+      b('mas', '+', 'Acercar', () => ponerZoom(zoom * 1.2)), b('ajustar', 'Ajustar', 'Ajustar a la ventana', () => ajustar(0.25)),
+      b('compacta', 'Compacta', 'Vista compacta: cajas de una línea', cambiar('compacta'), prefs.compacta),
+      b('vertical', 'Vertical', 'Diagrama de arriba abajo', cambiar('vertical'), prefs.vertical));
+    c.setAttribute('role', 'toolbar');
+    c.setAttribute('aria-label', 'Vista del diagrama');
+    return c;
+  }
+
+  /** Lo que espera algo del usuario. Primero, lo que tiene a Claude parado. */
+  const ORDEN_TURNO = ['espera', 'sin_abrir', 'tuyo', 'listo'];
+  const pendientes = pasos => pasos.filter(p => ORDEN_TURNO.includes(situacion(p))).sort((a, b) => ORDEN_TURNO.indexOf(situacion(a)) - ORDEN_TURNO.indexOf(situacion(b)));
+  function turno(pasos) {
+    const mios = pendientes(pasos);
+    const cuantos = (...s) => mios.filter(p => s.includes(situacion(p))).length;
+    const frases = [[cuantos('espera', 'listo'), 'paso espera tu decisión', 'pasos esperan tu decisión'], [cuantos('sin_abrir'), 'sesión por iniciar', 'sesiones por iniciar'],
+      [cuantos('tuyo'), 'paso para que lo desarrolles tú', 'pasos para que los desarrolles tú']]
+      .filter(f => f[0]).map(([n, uno, varios]) => `${n} ${n === 1 ? uno : varios}`);
+    const d = el('div', { className: `turno${mios.length ? ' pendiente' : ''}` });
+    if (!mios.length) {
+      d.append(el('span', { textContent: pasos.every(p => p.estado === 'hecho' || p.estado === 'omitido') ? 'Plan terminado.' : 'Nada pendiente de ti. Continúa Claude.' }));
+      return d;
+    }
+    const i = mios.findIndex(p => p.id === elegido);
+    d.append(icono('campana'), el('span', {}, el('strong', { textContent: 'Te toca a ti: ' }), frases.join(', ') + '.'));
+    if (mios.length > 1 || i < 0) d.append(el('button', {
+      id: 'ctl-siguiente', className: 'secundario', textContent: i < 0 ? 'Ver' : `Siguiente (${i + 1} de ${mios.length})`,
+      onclick: () => { datos.elegir = mios[(i + 1) % mios.length].id; camino = undefined; pintar(); },
+    }));
+    return d;
   }
 
   const mandar = (plan, p, accion, extra = {}) =>
@@ -98,12 +248,12 @@
   /** Opciones del desplegable: [texto, acción]; sin acción es un rótulo. */
   function opciones(plan, p) {
     const sit = situacion(p), lista = [];
-    const verDetalle = () => { elegido = p.id; pintar(); };
+    const verDetalle = () => elegir(p.id, false);
     if (p.decidible) {
       if (p.choca.length) lista.push([`Comparte archivos con: ${p.choca.join(', ')}`]);
       lista.push(['Aceptar y que lo haga:']);
       for (const [valor, texto] of OPCIONES) lista.push([texto, () => mandar(plan, p, 'aceptar', { ejecutor: valor })]);
-      lista.push(['Otras opciones:'], ['Pedir cambios...', () => { verDetalle(); document.getElementById('nota')?.focus(); }],
+      lista.push(['Otras opciones:'], ['Pedir cambios...', () => pedirCambios(p)],
         ['Omitir', () => mandar(plan, p, 'omitir')]);
     }
     if (sit === 'bloqueado') lista.push([`Antes debe terminar: ${p.faltan.map(id => plan.pasos.find(x => x.id === id).titulo).join(', ')}`]);
@@ -157,23 +307,33 @@
     m.style.top = (cabe ? abajo : Math.max(8, b.top - m.offsetHeight - 4)) + 'px';
   }
 
+  const claveDe = p => `${planId}/${p.id}/${p.revision}`;
+  function pedirCambios(p) {
+    pidiendo = claveDe(p);
+    elegir(p.id, camino === p.id);
+    document.getElementById('nota')?.focus();
+  }
+  const boton = (clase, textContent, onclick, id = '') => el('button', { className: clase, textContent, onclick, id });
+
   function detalle(plan, p) {
-    const sit = situacion(p), clave = `${plan.id}/${p.id}/${p.revision}`;
+    const sit = situacion(p), [dibujo, etiqueta] = TEXTO[sit];
     const nombre = id => plan.pasos.find(x => x.id === id).titulo;
-    const enviar = (accion, extra) => mandar(plan, p, accion, extra);
-    const boton = (clase, textContent, onclick) => el('button', { className: clase, textContent, onclick });
-    const d = el('section', { className: 'detalle' },
+    const irA = id => el('button', { className: 'enlace', textContent: nombre(id), onclick: () => { datos.elegir = id; camino = undefined; pintar(); } });
+    const d = el('div', { className: 'contenido' },
       el('h2', { textContent: p.titulo }),
-      el('p', { className: 'estado', textContent: TEXTO[sit][1] + (p.faltan.length && sit === 'bloqueado' ? ` por: ${p.faltan.map(nombre).join(', ')}` : '') }),
-      el('p', { className: 'texto', textContent: p.descripcion }));
+      el('p', { className: `estado ${sit}` }, icono(dibujo, 'marca'), el('span', { textContent: etiqueta + (sit === 'bloqueado' ? ` por: ${p.faltan.map(nombre).join(', ')}` : '') })));
+    if (p.ejecutor) d.append(el('p', { className: 'estado' }, icono(p.ejecutor), el('span', { textContent: `Lo hace: ${QUIEN[p.ejecutor]}` })));
+    if (p.choca.length) d.append(el('p', { className: 'choque', textContent: `Toca los mismos archivos que un paso en marcha: ${p.choca.join(', ')}. Conviene esperar a que termine.` }));
+    d.append(el('p', { className: 'texto', textContent: p.descripcion }));
+    if (sit === 'sin_abrir') d.append(el('p', { className: 'texto', textContent: 'En la pestaña nueva de Claude, pulsa Enter para enviar el encargo.' }));
+    if (p.comentario) d.append(el('h3', { textContent: 'Cambios que pediste' }), el('p', { className: 'texto', textContent: p.comentario }));
+    if (p.resumen) d.append(el('h3', { textContent: 'Resultado' }), el('p', { className: 'texto', textContent: p.resumen }));
     if (p.comprobacion) d.append(el('h3', { textContent: 'Cómo se comprueba' }), el('p', { className: 'texto', textContent: p.comprobacion }));
     if (p.depende_de.length) d.append(el('h3', { textContent: 'Depende de' }), el('ul', {}, ...p.depende_de.map(id =>
-      el('li', { className: 'texto', textContent: nombre(id) + (p.motivos?.[id] ? `: ${p.motivos[id]}` : '') }))));
-    if (p.archivos.length) d.append(el('h3', { textContent: 'Archivos' }), el('ul', {}, ...p.archivos.map(a => el('li', {}, el('code', { textContent: a })))));
-    if (p.choca.length) d.append(el('p', { className: 'choque', textContent: `Toca los mismos archivos que un paso en marcha: ${p.choca.join(', ')}. Conviene esperar a que termine.` }));
-    if (sit === 'sin_abrir') d.append(
-      el('p', { className: 'texto', textContent: 'En la pestaña nueva de Claude, pulsa Enter para enviar el encargo.' }),
-      el('div', { className: 'acciones' }, boton('principal', 'Abrir la sesión otra vez', () => vscode.postMessage({ tipo: 'abrirSesion', id: p.id }))));
+      el('li', { className: 'texto' }, irA(id), p.motivos?.[id] ? `: ${p.motivos[id]}` : ''))));
+    if (p.archivos.length) d.append(el('h3', { textContent: 'Archivos' }), el('ul', {}, ...p.archivos.map((a, i) => el('li', {}, p.abribles?.[i]
+      ? el('button', { className: 'enlace', title: 'Abrir en el editor', onclick: () => vscode.postMessage({ tipo: 'abrirArchivoPaso', id: p.id, i }) }, el('code', { textContent: a }))
+      : el('code', { textContent: a })))));
     if (p.guia) {
       d.append(el('h3', { textContent: 'Guía' }), el('p', { className: 'texto', textContent: p.guia.texto }),
         el('div', { className: 'acciones' }, boton('secundario', 'Ver guía completa', () => vscode.postMessage({ tipo: 'verGuia', id: p.id }))));
@@ -185,38 +345,74 @@
           el('p', { textContent: f.descripcion }), el('pre', { tabIndex: 0 }, el('code', { textContent: f.codigo })), acciones));
       });
     }
-    if (p.comentario) d.append(el('h3', { textContent: 'Cambios que pediste' }), el('p', { className: 'texto', textContent: p.comentario }));
-    if (p.resumen) d.append(el('h3', { textContent: 'Resultado' }), el('p', { className: 'texto', textContent: p.resumen }));
+    const pie = decision(plan, p);
+    return el('section', { className: 'detalle' }, d, pie);
+  }
+
+  /** Botones del paso, siempre a la vista al pie del panel. */
+  function decision(plan, p) {
+    const sit = situacion(p), clave = claveDe(p);
+    const enviar = (accion, extra) => mandar(plan, p, accion, extra);
+    const nota = placeholder => el('textarea', { id: 'nota', rows: 3, placeholder, value: borradores[clave] ?? '' });
+    if (p.decidible && pidiendo === clave) {
+      const n = nota('Qué quieres que cambie en este paso');
+      const pedir = boton('principal', 'Enviar a Claude', () => enviar('cambios', { comentario: n.value }));
+      pedir.disabled = !n.value.trim();
+      n.oninput = () => { borradores[clave] = n.value; pedir.disabled = !n.value.trim(); };
+      return el('div', { className: 'pie' }, el('label', { htmlFor: 'nota', textContent: 'Pedir cambios' }), n,
+        el('div', { className: 'acciones' }, pedir, boton('secundario', 'Cancelar', () => { pidiendo = undefined; pintar(); })));
+    }
     if (p.decidible) {
-      const nota = el('textarea', { id: 'nota', rows: 3, placeholder: 'Qué quieres que cambie en este paso', value: borradores[clave] ?? '' });
-      const pedir = el('button', { className: 'secundario', textContent: 'Pedir cambios', disabled: !nota.value.trim(), onclick: () => enviar('cambios', { comentario: nota.value }) });
-      nota.oninput = () => { borradores[clave] = nota.value; pedir.disabled = !nota.value.trim(); };
-      const quien = el('fieldset', {}, el('legend', { textContent: '¿Quién lo hace?' }));
-      for (const [valor, nombreOpcion, ayuda] of OPCIONES) quien.append(el('label', { className: 'opcion' },
-        el('input', { type: 'radio', name: 'quien', id: `quien-${valor}`, value: valor, checked: valor === (elecciones[clave] ?? 'agente'), onchange: () => { elecciones[clave] = valor; } }),
-        el('span', {}, el('strong', { textContent: nombreOpcion }), el('small', { textContent: ayuda }))));
-      d.append(quien,
-        el('div', { className: 'acciones' },
-          boton('principal', 'Aceptar paso', () => enviar('aceptar', { ejecutor: elecciones[clave] ?? 'agente' })),
-          boton('secundario', 'Omitir', () => enviar('omitir'))),
-        el('label', { htmlFor: 'nota', textContent: 'O pide cambios' }), nota, el('div', { className: 'acciones' }, pedir));
+      const ayuda = el('small', {});
+      const quien = el('fieldset', { className: 'quienes' }, el('legend', { textContent: '¿Quién lo hace?' }));
+      for (const [valor, nombreOpcion, texto] of OPCIONES) {
+        const marcado = valor === (elecciones[clave] ?? 'agente');
+        if (marcado) ayuda.textContent = texto;
+        quien.append(el('label', { className: 'opcion', title: texto },
+          el('input', { type: 'radio', name: 'quien', id: `quien-${valor}`, value: valor, checked: marcado, onchange: () => { elecciones[clave] = valor; ayuda.textContent = texto; } }),
+          icono(valor), el('span', { textContent: nombreOpcion })));
+      }
+      return el('div', { className: 'pie' }, quien, ayuda, el('div', { className: 'acciones' },
+        boton('principal', 'Aceptar paso', () => enviar('aceptar', { ejecutor: elecciones[clave] ?? 'agente' }), 'aceptar'),
+        boton('secundario', 'Pedir cambios', () => pedirCambios(p)), boton('secundario', 'Omitir', () => enviar('omitir'))));
     }
+    if (!['aceptado', 'preparando_guia', 'en_desarrollo'].includes(p.estado)) return null;
+    const reasignar = boton('secundario', 'Reasignar', () => enviar('reasignar'));
+    reasignar.title = 'El paso vuelve a quedar pendiente. Los cambios ya hechos en los archivos se conservan.';
     if (sit === 'tuyo') {
-      const nota = el('textarea', { id: 'nota', rows: 3, placeholder: 'Por ejemplo: usé otra librería', value: borradores[clave] ?? '' });
-      nota.oninput = () => { borradores[clave] = nota.value; };
-      d.append(el('label', { htmlFor: 'nota', textContent: 'Qué debe saber Claude (opcional)' }), nota,
-        el('div', { className: 'acciones' }, boton('principal', 'Marcar como terminado', () => enviar('terminar', { comentario: nota.value }))));
+      const n = nota('Por ejemplo: usé otra librería');
+      n.oninput = () => { borradores[clave] = n.value; };
+      return el('div', { className: 'pie' }, el('label', { htmlFor: 'nota', textContent: 'Qué debe saber Claude (opcional)' }), n,
+        el('div', { className: 'acciones' }, boton('principal', 'Marcar como terminado', () => enviar('terminar', { comentario: n.value })), reasignar));
     }
-    if (['aceptado', 'preparando_guia', 'en_desarrollo'].includes(p.estado)) {
-      d.append(el('div', { className: 'acciones' }, boton('secundario', 'Reasignar', () => enviar('reasignar'))),
-        el('small', { textContent: 'El paso vuelve a quedar pendiente. Los cambios ya hechos en los archivos se conservan.' }));
-    }
+    const acciones = el('div', { className: 'acciones' });
+    if (sit === 'sin_abrir') acciones.append(boton('principal', 'Abrir la sesión otra vez', () => vscode.postMessage({ tipo: 'abrirSesion', id: p.id })));
+    acciones.append(reasignar);
+    return el('div', { className: 'pie' }, acciones, el('small', { textContent: 'Al reasignar, el paso vuelve a quedar pendiente. Los cambios ya hechos en los archivos se conservan.' }));
+  }
+
+  // Divisor para cambiar el ancho del panel, con el ratón o con las flechas.
+  const ANCHO_MIN = 300;
+  const anchoMax = () => Math.max(ANCHO_MIN, innerWidth - 260);
+  function ponerAncho(n) {
+    prefs.ancho = Math.round(limitar(n, ANCHO_MIN, anchoMax()));
+    app.querySelector('main').style.setProperty('--ancho', prefs.ancho + 'px');
+    app.querySelector('.divisor').setAttribute('aria-valuenow', prefs.ancho);
+  }
+  function divisor() {
+    const d = el('div', { className: 'divisor', id: 'ctl-divisor', tabIndex: 0, title: 'Arrastra para cambiar el ancho' });
+    for (const [k, v] of Object.entries({ role: 'separator', 'aria-orientation': 'vertical', 'aria-label': 'Ancho del panel', 'aria-valuemin': ANCHO_MIN, 'aria-valuemax': anchoMax(), 'aria-valuenow': prefs.ancho })) d.setAttribute(k, v);
+    d.onpointerdown = e => { if (e.button === 0) { e.preventDefault(); arrastre = { tipo: 'ancho', x: e.clientX, y: e.clientY, ancho: app.querySelector('.detalle').offsetWidth }; } };
+    d.onkeydown = e => {
+      const paso = { ArrowLeft: 20, ArrowRight: -20 }[e.key];
+      if (paso) { e.preventDefault(); ponerAncho(prefs.ancho + paso); guardarPrefs({}); }
+    };
     return d;
   }
 
   function pintar() {
-    const zona = app.querySelector('.zona'), sx = zona?.scrollLeft ?? 0, sy = zona?.scrollTop ?? 0;
-    const antes = app.querySelector('.detalle'), sd = antes?.scrollTop ?? 0, pasoAntes = antes?.dataset.id;
+    const sx = zona()?.scrollLeft ?? 0, sy = zona()?.scrollTop ?? 0;
+    const antes = app.querySelector('.contenido'), sd = antes?.scrollTop ?? 0, pasoAntes = antes?.dataset.id;
     const act = document.activeElement, idFoco = act?.id, foco = idFoco === 'nota' ? [act.selectionStart, act.selectionEnd] : null;
     app.replaceChildren();
     if (!datos.activo) {
@@ -232,20 +428,25 @@
         el('p', { textContent: 'Abre una conversación nueva de Claude Code y pídele un desarrollo. Sus pasos aparecerán aquí.' })));
       return;
     }
-    if (plan.id !== planId) { planId = plan.id; elegido = undefined; menuDe = undefined; ultimaEspera = undefined; }
+    if (plan.id !== planId) { planId = plan.id; elegido = undefined; menuDe = camino = zoom = ultimaEspera = undefined; antesPorId.clear(); }
     const espera = plan.pasos.find(p => situacion(p) === 'espera');
-    if (espera && ultimaEspera !== espera.id + espera.revision) { elegido = espera.id; ultimaEspera = espera.id + espera.revision; }
+    const nueva = espera && ultimaEspera !== espera.id + espera.revision;
+    if (nueva) { elegido = espera.id; camino = undefined; ultimaEspera = espera.id + espera.revision; }
     const pedido = datos.elegir;
     if (pedido) { elegido = pedido; delete datos.elegir; }
-    const p = plan.pasos.find(x => x.id === elegido) ?? plan.pasos[0];
+    const p = plan.pasos.find(x => x.id === elegido) ?? pendientes(plan.pasos)[0] ?? plan.pasos[0];
     elegido = p.id;
+    if (!plan.pasos.some(x => x.id === camino)) camino = undefined;
     const hechos = plan.pasos.filter(x => x.estado === 'hecho' || x.estado === 'omitido').length;
-    app.append(el('header', {}, el('h1', { textContent: plan.titulo }), el('span', { textContent: `${hechos} de ${plan.pasos.length} pasos` })),
-      ...(aviso ? [aviso] : []), el('main', {}, diagrama(plan.pasos), detalle(plan, p)));
-    const z = app.querySelector('.zona');
+    app.append(el('header', {}, el('h1', { textContent: plan.titulo }), el('span', { className: 'avance' }, el('progress', { value: hechos, max: plan.pasos.length }), `${hechos} de ${plan.pasos.length} pasos`)),
+      ...(aviso ? [aviso] : []), turno(plan.pasos), el('main', {}, el('div', { className: 'mapa' }, diagrama(plan.pasos), controles()), divisor(), detalle(plan, p)));
+    app.querySelector('main').style.setProperty('--ancho', prefs.ancho + 'px');
+    // Un plan recién abierto se ajusta a la ventana, sin llegar a ser ilegible.
+    if (zoom) aplicarZoom(); else ajustar(0.85);
+    const z = zona();
     z.scrollLeft = sx; z.scrollTop = sy;
-    if (pedido) document.getElementById(`caja-${p.id}`).scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    const det = app.querySelector('.detalle');
+    if (pedido || nueva) document.getElementById(`caja-${p.id}`).scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    const det = app.querySelector('.contenido');
     det.dataset.id = p.id;
     if (pasoAntes === p.id) det.scrollTop = sd;
     const conMenu = plan.pasos.find(x => x.id === menuDe);
@@ -258,14 +459,58 @@
     const x0 = z.scrollLeft, y0 = z.scrollTop;
     z.onscroll = () => { if (z.scrollLeft !== x0 || z.scrollTop !== y0) cerrarMenu(false); };
     // La nota y las opciones del panel son de un paso concreto; no se hereda el foco al cambiar de paso.
-    const mismo = idFoco && (pasoAntes === p.id || /^(caja|mas)-/.test(idFoco)) && document.getElementById(idFoco);
+    const mismo = idFoco && (pasoAntes === p.id || /^(caja|mas|ctl)-/.test(idFoco)) && document.getElementById(idFoco);
     if (mismo) { mismo.focus({ preventScroll: true }); if (foco) mismo.setSelectionRange(...foco); }
   }
 
   window.addEventListener('pointerdown', e => { if (!e.target.closest?.('.menu, .mas')) cerrarMenu(false); });
-  window.addEventListener('keydown', e => { if (e.key === 'Escape') cerrarMenu(true); });
+  window.addEventListener('keydown', e => {
+    if (e.key !== 'Escape') return;
+    if (menuDe) cerrarMenu(true); else if (camino) { camino = undefined; pintar(); }
+  });
+  // Arrastrar el fondo mueve el diagrama; pulsarlo sin arrastrar quita el resaltado.
+  app.addEventListener('pointerdown', e => {
+    const z = zona();
+    if (e.button !== 0 || !z?.contains(e.target) || e.target.closest('.caja')) return;
+    const r = z.getBoundingClientRect();
+    if (e.clientX - r.left > z.clientWidth || e.clientY - r.top > z.clientHeight) return; // barras de desplazamiento
+    e.preventDefault();
+    arrastre = { tipo: 'mapa', x: e.clientX, y: e.clientY, sx: z.scrollLeft, sy: z.scrollTop };
+  });
+  window.addEventListener('pointermove', e => {
+    if (!arrastre) return;
+    if (!e.buttons) return soltar();
+    const dx = e.clientX - arrastre.x, dy = e.clientY - arrastre.y;
+    if (Math.abs(dx) + Math.abs(dy) > 4) arrastre.movido = true;
+    if (!arrastre.movido) return;
+    document.body.dataset.arrastre = arrastre.tipo;
+    if (arrastre.tipo === 'ancho') return ponerAncho(arrastre.ancho - dx);
+    const z = zona();
+    if (z) { z.scrollLeft = arrastre.sx - dx; z.scrollTop = arrastre.sy - dy; }
+  });
+  function soltar() {
+    const a = arrastre;
+    arrastre = undefined;
+    delete document.body.dataset.arrastre;
+    if (a?.tipo === 'ancho' && a.movido) guardarPrefs({});
+    if (a?.tipo === 'mapa' && !a.movido && camino) { camino = undefined; pintar(); }
+  }
+  window.addEventListener('pointerup', soltar);
+  window.addEventListener('pointercancel', soltar);
+  // Ctrl + rueda, o el gesto de pellizco del panel táctil.
+  app.addEventListener('wheel', e => {
+    const z = zona();
+    if (!e.ctrlKey || !z?.contains(e.target)) return;
+    e.preventDefault();
+    const r = z.getBoundingClientRect();
+    ponerZoom(zoom * Math.exp(-limitar(e.deltaY, -50, 50) / 250), e.clientX - r.left, e.clientY - r.top);
+  }, { passive: false });
   window.addEventListener('resize', () => cerrarMenu(false));
   window.addEventListener('blur', () => cerrarMenu(false));
-  window.addEventListener('message', e => { datos = e.data; pintar(); });
+  window.addEventListener('message', e => {
+    datos = e.data;
+    prefs ??= { compacta: false, vertical: false, ancho: 380, ...datos.prefs };
+    pintar();
+  });
   vscode.postMessage({ tipo: 'listo' });
 })();

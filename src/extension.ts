@@ -15,18 +15,20 @@ function dentro(raiz: string, archivo: string): string | undefined {
   return rel && rel.split(path.sep)[0] !== '..' && !path.isAbsolute(rel) ? abs : undefined;
 }
 
+const esArchivo = (abs?: string) => !!abs && !!fs.statSync(abs, { throwIfNoEntry: false })?.isFile();
+
 /** Icono y texto de un paso en la vista lateral. Usa los mismos nombres que el diagrama (media/panel.js). */
 function resumir(p: Paso, bloqueado: boolean): [icono: string, texto: string, color?: string] {
   switch (p.estado) {
     case 'hecho': return ['check', 'Hecho', 'charts.green'];
     case 'omitido': return ['dash', 'Omitido'];
-    case 'cambios': return ['edit', 'Cambios pedidos', 'charts.yellow'];
+    case 'cambios': return ['edit', 'Cambios pedidos', 'charts.blue'];
     case 'preparando_guia': return ['sync', 'Claude prepara tu guía', 'charts.blue'];
     case 'aceptado': return p.ejecutor === 'sesion' ? ['arrow-right', 'Falta iniciar la otra sesión', 'charts.yellow'] : ['check', 'Aceptado, en cola', 'charts.blue'];
     case 'en_desarrollo': return esDeHumano(p) ? ['person', 'Te toca a ti', 'charts.yellow'] : ['sync', 'En desarrollo', 'charts.blue'];
   }
   if (bloqueado) return ['lock', 'Bloqueado'];
-  return p.esperando ? ['bell-dot', 'Espera tu aprobación', 'charts.yellow'] : ['circle-large-outline', 'Listo para revisar'];
+  return p.esperando ? ['bell-dot', 'Espera tu aprobación', 'charts.yellow'] : ['circle-large-outline', 'Listo para revisar', 'charts.yellow'];
 }
 
 function guiaMarkdown(p: Paso): string {
@@ -69,6 +71,7 @@ export function activate(ctx: vscode.ExtensionContext) {
         const decidible = p.estado === 'pendiente' && !faltan.length;
         return {
           ...p, faltan, decidible, deHumano: esDeHumano(p),
+          abribles: p.archivos.map(a => esArchivo(dentro(r, a))),
           // Dos trabajos a la vez sobre el mismo archivo se pisarían.
           choca: decidible ? plan.pasos.filter(o => o !== p && enMarcha(o) && archivosComunes(r, p, o).length).map(o => o.titulo) : [],
           guia: p.guia && { ...p.guia, fragmentos: p.guia.fragmentos.map(f => {
@@ -136,6 +139,18 @@ export function activate(ctx: vscode.ExtensionContext) {
     if (!existe && !doc.getText()) await editor.edit(e => e.insert(new vscode.Position(0, 0), f.codigo));
   }
 
+  /** Abre un archivo que el paso anuncia y que ya existe. */
+  async function abrirArchivoPaso(id: string, i: number) {
+    const { r, paso } = pasoActual(id);
+    const abs = paso.archivos[i] === undefined ? undefined : dentro(r, paso.archivos[i]);
+    if (!abs || !esArchivo(abs)) throw new Error('ese archivo no existe en el proyecto.');
+    await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(abs), { viewColumn: vscode.ViewColumn.One, preview: false });
+  }
+
+  /** Cómo le gusta ver el diagrama al usuario. Vale para todos sus proyectos. */
+  const guardarPrefs = (p: { compacta?: unknown; vertical?: unknown; ancho?: unknown }) =>
+    ctx.globalState.update('vista', { compacta: !!p.compacta, vertical: !!p.vertical, ancho: Number(p.ancho) || 380 });
+
   ctx.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider('pasos-guia', {
     provideTextDocumentContent: uri => {
       const { paso } = pasoActual(uri.query);
@@ -192,6 +207,8 @@ export function activate(ctx: vscode.ExtensionContext) {
       if (m.tipo === 'abrirSesion') void intentar(() => abrirSesion(m.id));
       if (m.tipo === 'verGuia') void intentar(() => verGuia(m.id));
       if (m.tipo === 'copiar') void intentar(() => copiar(m.id, m.i));
+      if (m.tipo === 'abrirArchivoPaso') void intentar(() => abrirArchivoPaso(m.id, m.i));
+      if (m.tipo === 'preferencias') void intentar(() => guardarPrefs(m.prefs));
       if (m.tipo === 'abrirArchivo') void intentar(() => abrirFragmento(m.id, m.i));
     });
     w.html = `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8">
@@ -213,7 +230,7 @@ export function activate(ctx: vscode.ExtensionContext) {
     const inicial = anterior === '';
     anterior = json;
     if (panel && panelListo) {
-      void panel.webview.postMessage({ ...v, elegir });
+      void panel.webview.postMessage({ ...v, elegir, prefs: ctx.globalState.get('vista') });
       elegir = undefined;
     }
     cambiaLista.fire();
@@ -324,5 +341,5 @@ export function activate(ctx: vscode.ExtensionContext) {
   const reloj = setInterval(refrescar, 500);
   ctx.subscriptions.push({ dispose: () => clearInterval(reloj) });
 
-  return { vista, mandar, abrirSesion, abrirFragmento, verGuia, buscarSiToca, lista: () => pasosLista().map(p => [p.titulo, resumir(p, p.faltan.length > 0)[1]]), panelAbierto: () => !!panel };
+  return { vista, mandar, abrirSesion, abrirFragmento, abrirArchivoPaso, verGuia, buscarSiToca, lista: () => pasosLista().map(p => [p.titulo, resumir(p, p.faltan.length > 0)[1]]), panelAbierto: () => !!panel };
 }

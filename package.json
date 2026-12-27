@@ -2,7 +2,7 @@
   "name": "pasos-ia",
   "displayName": "Pasos IA",
   "description": "Muestra el plan de Claude Code como un diagrama y te deja aprobar cada paso y elegir quién lo hace: el agente, otra sesión o tú.",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "publisher": "local",
   "private": true,
   "license": "UNLICENSED",

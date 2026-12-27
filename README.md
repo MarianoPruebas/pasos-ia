@@ -24,6 +24,16 @@ Desde la versión 0.5, Pasos IA busca versiones nuevas en GitHub cada 6 horas y 
 3. Abre una conversación **nueva** de Claude Code y pide un desarrollo.
 4. Cuando aparezca el diagrama, pulsa una caja para ver el detalle, elige quién hace el paso y pulsa **Aceptar paso**. También puedes **Pedir cambios** u **Omitir**. El botón **▾** de cada caja ofrece las mismas opciones sin salir del diagrama.
 
+### Moverse por el diagrama
+
+- La barra **Te toca a ti** cuenta lo que espera algo de ti. **Siguiente** salta de un paso a otro.
+- Al pulsar una caja se resaltan los pasos que necesita y los que dependen de ella. Pulsa el fondo o `Esc` para quitarlo.
+- Arrastra el fondo para moverte. Haz zoom con los botones o con `Ctrl` y la rueda; **Ajustar** muestra el plan entero.
+- **Compacta** deja cada caja en una línea y **Vertical** ordena el diagrama de arriba abajo.
+- Arrastra el borde del panel de detalle para cambiar su ancho.
+
+El color indica de quién es el turno: amarillo, tuyo; azul, de Claude; verde, terminado; gris, bloqueado u omitido.
+
 ### Volver a abrir el diagrama
 
 Pulsa el icono de Pasos IA en la barra lateral izquierda: verás la lista de pasos y se abrirá el diagrama. Pulsa un paso de la lista para ir a su caja. Cerrar el diagrama no borra el plan.

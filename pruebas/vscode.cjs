@@ -50,6 +50,13 @@ exports.run = async () => {
     await api.abrirFragmento('a', 1);
     assert.match(vscode.window.activeTextEditor.document.getText(), /mcpServers/);
     await assert.rejects(api.abrirFragmento('a', 2), /fuera del proyecto/);
+    plan.pasos[0].archivos = ['.mcp.json', 'no-existe.ts', '../fuera.ts', '.claude'];
+    fs.writeFileSync(path.join(raiz, '.pasos/plan.json'), JSON.stringify(plan));
+    assert.deepEqual(de('a').abribles, [true, false, false, false]);
+    await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+    await api.abrirArchivoPaso('a', 0);
+    assert.match(vscode.window.activeTextEditor.document.fileName, /\.mcp\.json$/);
+    for (const i of [1, 2, 3, 9]) await assert.rejects(api.abrirArchivoPaso('a', i), /no existe/);
     await api.verGuia('a');
     const guia = await vscode.workspace.openTextDocument(vscode.Uri.from({ scheme: 'pasos-guia', path: '/p.md', query: 'a' }));
     assert.match(guia.getText(), /1\. Haz esto[^]*npm test pasa[^]*```ts\nconst a = 1;/);
