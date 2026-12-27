@@ -3,12 +3,14 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
-export type Estado = 'pendiente' | 'aceptado' | 'preparando_guia' | 'en_desarrollo' | 'cambios' | 'hecho' | 'omitido';
+export type Estado = 'pendiente' | 'aceptado' | 'preparando_guia' | 'en_desarrollo' | 'revision' | 'cambios' | 'hecho' | 'omitido';
 /** agente: la sesión que hizo el plan. sesion: otra sesión. humano: el usuario solo. guia: el usuario con código y guía. */
 export type Ejecutor = 'agente' | 'sesion' | 'humano' | 'guia';
 export const EJECUTORES: readonly string[] = ['agente', 'sesion', 'humano', 'guia'];
 
 export interface Fragmento { archivo: string; descripcion: string; codigo: string }
+/** Un archivo que cambió durante un paso. visible: hay copias para comparar. */
+export interface Cambio { archivo: string; tipo: 'nuevo' | 'modificado' | 'borrado'; anunciado: boolean; visible: boolean }
 export interface Guia { texto: string; fragmentos: Fragmento[] }
 export interface Paso {
   id: string;
@@ -27,12 +29,32 @@ export interface Paso {
   sesion?: string;
   comentario?: string;
   resumen?: string;
+  /** Lo que el usuario pidió al aceptar el paso. */
+  indicaciones?: string;
+  /** El usuario quiere ver el resultado antes de dar el paso por hecho. */
+  revisar?: boolean;
+  /** Qué dio la comprobación, según quien hizo el paso. */
+  resultado?: string;
+  cambios?: Cambio[];
+  /** Veces que se ha entregado el resultado. */
+  ronda?: number;
+  correcciones?: string;
+  /** Quien hace el paso aún no ha recibido las correcciones. */
+  porCorregir?: boolean;
+  /** El hook exige que los archivos estén anunciados. Falta en los pasos empezados antes de la 0.8. */
+  vigilado?: boolean;
+  peticion?: { archivos: string[]; motivo: string };
+  denegado?: { archivos: string[]; comentario: string };
   guia?: Guia;
 }
 export interface Plan { id: string; titulo: string; contexto?: string; autor?: string; pasos: Paso[] }
 
 export type Orden = { plan: string; id: string; revision: number } & (
-  | { accion: 'aceptar'; ejecutor: Ejecutor }
+  | { accion: 'aceptar'; ejecutor: Ejecutor; indicaciones?: string; revisar?: boolean }
+  | { accion: 'aprobar' }
+  | { accion: 'corregir'; comentario: string }
+  | { accion: 'permitir' }
+  | { accion: 'denegar'; comentario: string }
   | { accion: 'cambios'; comentario: string }
   | { accion: 'omitir' }
   | { accion: 'reasignar' }
@@ -98,11 +120,31 @@ export const rutaPausa = (raiz: string) => ruta(raiz, 'pausa');
 export const enPausa = (raiz: string) => fs.existsSync(rutaPausa(raiz));
 
 export const terminado = (p: Paso) => p.estado === 'hecho' || p.estado === 'omitido';
-export const enMarcha = (p: Paso) => p.estado === 'aceptado' || p.estado === 'preparando_guia' || p.estado === 'en_desarrollo';
+export const enMarcha = (p: Paso) => p.estado === 'aceptado' || p.estado === 'preparando_guia' || p.estado === 'en_desarrollo' || p.estado === 'revision';
 export const esDeHumano = (p: Paso) => p.ejecutor === 'humano' || p.ejecutor === 'guia';
 
 export function bloqueos(plan: Plan, paso: Paso): string[] {
   return paso.depende_de.filter(id => !plan.pasos.some(p => p.id === id && terminado(p)));
+}
+
+/** Ruta absoluta de un archivo del proyecto; undefined si apunta fuera. */
+export function dentro(raiz: string, archivo: string): string | undefined {
+  const abs = path.resolve(raiz, archivo.replace(/\\/g, '/')), rel = path.relative(raiz, abs);
+  return rel && rel.split(path.sep)[0] !== '..' && !path.isAbsolute(rel) ? abs : undefined;
+}
+
+/** Si el paso anunció ese archivo, por su ruta, por su carpeta ("src/") o con comodines ("src/*.ts"). */
+export function anunciado(raiz: string, p: Paso, abs: string): boolean {
+  const rel = path.relative(raiz, abs).split(path.sep).join('/').toLowerCase();
+  return p.archivos.some(a => {
+    const x = path.posix.normalize(a.replace(/\\/g, '/')).toLowerCase();
+    if (/[*?]/.test(x)) {
+      const patron = x.split(/(\*\*\/|\*\*|\*|\?)/).map(t => t === '**/' ? '(?:.*/)?' : t === '**' ? '.*' : t === '*' ? '[^/]*' : t === '?' ? '[^/]' : t.replace(/[.+^${}()|[\]\\]/g, '\\$&')).join('');
+      return new RegExp(`^${patron}$`).test(rel);
+    }
+    const r = path.relative(raiz, path.resolve(raiz, x)).split(path.sep).join('/').toLowerCase();
+    return rel === r || (rel.startsWith(r + '/') && (x.endsWith('/') || !!fs.statSync(path.resolve(raiz, a.replace(/\\/g, '/')), { throwIfNoEntry: false })?.isDirectory()));
+  });
 }
 
 /** Archivos anunciados por los dos pasos, aunque estén escritos de otra forma ("./a.ts", "A.ts", "src\\a.ts"). */
@@ -117,6 +159,10 @@ export function pasoDeSesion(plan: Plan | undefined, sesion: string | undefined)
   return plan?.pasos.find(p => p.estado === 'en_desarrollo' && !esDeHumano(p) && (!p.sesion || p.sesion === sesion));
 }
 
+/** El paso de esta sesión que espera la revisión del usuario. */
+export const enRevision = (plan: Plan, sesion: string | undefined) =>
+  plan.pasos.find(p => p.estado === 'revision' && p.sesion === sesion);
+
 /** Devuelve un paso a "pendiente"; al subir la revisión caduca lo que hubiera en pantalla. */
 export function reiniciar(p: Paso) {
   p.estado = 'pendiente';
@@ -126,6 +172,16 @@ export function reiniciar(p: Paso) {
   delete p.sesion;
   delete p.comentario;
   delete p.guia;
+  delete p.indicaciones;
+  delete p.revisar;
+  delete p.resultado;
+  delete p.resumen;
+  delete p.cambios;
+  delete p.correcciones;
+  delete p.porCorregir;
+  delete p.vigilado;
+  delete p.peticion;
+  delete p.denegado;
 }
 
 /** Aplica una orden del usuario. Devuelve false si ya no corresponde a lo que veía en pantalla. */
@@ -139,6 +195,8 @@ export function ordenar(raiz: string, o: Orden): boolean {
       case 'aceptar':
         if (!decidible || !EJECUTORES.includes(o.ejecutor)) return false;
         p.ejecutor = o.ejecutor;
+        if (o.indicaciones?.trim()) p.indicaciones = o.indicaciones.trim();
+        p.revisar = !!o.revisar && !esDeHumano(p);
         p.estado = o.ejecutor === 'humano' ? 'en_desarrollo' : o.ejecutor === 'guia' ? 'preparando_guia' : 'aceptado';
         break;
       case 'cambios':
@@ -149,6 +207,26 @@ export function ordenar(raiz: string, o: Orden): boolean {
       case 'omitir':
         if (!decidible) return false;
         p.estado = 'omitido';
+        break;
+      case 'aprobar':
+        if (p.estado !== 'revision') return false;
+        p.estado = 'hecho';
+        break;
+      case 'corregir':
+        if (p.estado !== 'revision' || !o.comentario.trim()) return false;
+        p.estado = 'en_desarrollo';
+        p.correcciones = o.comentario.trim();
+        p.porCorregir = true;
+        break;
+      case 'permitir':
+        if (p.estado !== 'en_desarrollo' || !p.peticion) return false;
+        p.archivos = [...new Set([...p.archivos, ...p.peticion.archivos])];
+        delete p.peticion;
+        break;
+      case 'denegar':
+        if (p.estado !== 'en_desarrollo' || !p.peticion) return false;
+        p.denegado = { archivos: p.peticion.archivos, comentario: o.comentario.trim() };
+        delete p.peticion;
         break;
       case 'reasignar':
         if (!enMarcha(p)) return false;

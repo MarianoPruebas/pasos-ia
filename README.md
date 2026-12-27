@@ -24,6 +24,16 @@ Desde la versión 0.5, Pasos IA busca versiones nuevas en GitHub cada 6 horas y 
 3. Abre una conversación **nueva** de Claude Code y pide un desarrollo.
 4. Cuando aparezca el diagrama, pulsa una caja para ver el detalle, elige quién hace el paso y pulsa **Aceptar paso**. También puedes **Pedir cambios** u **Omitir**. El botón **▾** de cada caja ofrece las mismas opciones sin salir del diagrama.
 
+### Revisar el resultado
+
+Al aceptar un paso puedes escribir **indicaciones** para quien lo haga y elegir si quieres **revisar el resultado al terminar**. Pasos IA recuerda tu última elección.
+
+Si lo revisas, al acabar verás el resumen, qué dio la comprobación según Claude y los archivos cambiados. Pulsa uno para ver la diferencia. Después elige **Dar por bueno** o **Pedir correcciones**. Los pasos que dependen de él esperan a tu respuesta.
+
+### Archivos no anunciados
+
+Durante un paso, Claude solo puede editar los archivos que anunció. Si necesita otro, te pide permiso en el diagrama. Los comandos no se pueden limitar así: si uno cambia un archivo no anunciado, lo verás marcado en la revisión, siempre que el proyecto use Git.
+
 ### Moverse por el diagrama
 
 - La barra **Te toca a ti** cuenta lo que espera algo de ti. **Siguiente** salta de un paso a otro.
@@ -64,13 +74,15 @@ Para un cambio rápido sin plan, usa **Pasos IA: Pausar o reanudar el control**.
 
 - `.mcp.json`: añade el servidor local `pasos`.
 - `.claude/settings.local.json`: permite ese servidor y añade un hook que bloquea ediciones y comandos a las sesiones sin un paso aprobado.
-- `.pasos/`: guarda el plan y tus decisiones. Git la ignora.
+- `.pasos/`: guarda el plan, tus decisiones y copias de los archivos de cada paso, para mostrarte los cambios. Las copias se borran al crear otro plan. Git ignora toda la carpeta.
 
 Cada persona debe activar Pasos IA en su copia del proyecto. Si no todo el equipo lo usa, no subas a Git la entrada `pasos` de `.mcp.json`.
 
 ## Límites
 
-- Con un paso aprobado, Claude puede editar cualquier archivo del proyecto, no solo los que anunció.
+- Con un paso aprobado, un comando puede cambiar cualquier archivo, aunque no esté anunciado. Sin Git, la revisión no lo detecta.
+- Si dos pasos avanzan a la vez, un cambio hecho con un comando puede aparecer en el paso equivocado.
+- La revisión no muestra las diferencias de archivos de más de 5 MB ni de los que ya tenían cambios sin confirmar en Git y se modificaron con un comando.
 - El hook cubre las herramientas de edición y de terminal de Claude Code, no las de otros servidores MCP.
 - Hay un solo plan por proyecto. Las demás sesiones deben tomar pasos de ese plan, no crear otro.
 - Todas las sesiones trabajan sobre la misma carpeta. El control de archivos compartidos solo conoce los que Claude anuncia.

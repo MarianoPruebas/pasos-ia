@@ -4,8 +4,9 @@ import * as path from 'node:path';
 import * as readline from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import {
-  Guia, Paso, Plan, archivosComunes, bloqueos, conCerrojo, enMarcha, esDeHumano, guardarPlan, leerPlan, pasoDeSesion, reiniciar, terminado,
+  Guia, Paso, Plan, anunciado, archivosComunes, bloqueos, conCerrojo, dentro, enMarcha, enRevision, esDeHumano, guardarPlan, leerPlan, pasoDeSesion, reiniciar, terminado,
 } from './nucleo';
+import { borrarCopias, calcularCambios, estadoGit, prepararCopias } from './copias';
 
 const RAIZ = path.resolve(__dirname, '..', '..');
 // Claude Code corta las llamadas MCP sin actividad a los 30 min; respondemos antes.
@@ -24,7 +25,8 @@ En cualquier otro desarrollo que modifique archivos o ejecute comandos:
    - GUÍA PEDIDA: no edites archivos. Llama a entregar_guia con el código completo y las instrucciones.
    - CAMBIOS PEDIDOS: usa revisar_paso y vuelve a solicitar la aprobación.
    - OMITIDO: no lo hagas.
-4. Repite hasta que el plan termine. Antes de continuar sobre el trabajo de otros, lee los archivos que cambiaron.
+4. completar_paso puede esperar a que el usuario revise el resultado. Si responde CORRECCIONES, hazlas, repite la comprobación y vuelve a llamarla.
+5. Repite hasta que el plan termine. Antes de continuar sobre el trabajo de otros, lee los archivos que cambiaron.
 
 CRITERIOS PARA DIVIDIR
 Un buen paso cumple los cuatro:
@@ -38,6 +40,8 @@ Dos pasos son independientes solo si se cumplen los tres:
 - No tocan los mismos archivos ni recursos comunes: dependencias, migraciones, configuración.
 - El contrato entre ambos (nombres, tipos, formato de datos) ya está fijado. Si no lo está, crea antes un paso corto que lo defina y haz que ambos dependan de él.
 Si dudas, declara la dependencia y explica el motivo.
+
+Anuncia en cada paso todos los archivos que tocará, también los de pruebas, configuración y dependencias. Si al desarrollarlo necesitas otro, llama a pedir_archivos antes de tocarlo, aunque sea con un comando.
 
 Un hook bloquea ediciones y comandos a las sesiones sin un paso aprobado. No intentes eludirlo ni toques la carpeta .pasos.`;
 
@@ -68,7 +72,7 @@ const HERRAMIENTAS = [
           titulo: { ...texto, description: 'Máximo unas 6 palabras' },
           descripcion: { ...texto, description: 'Qué se hará y por qué' },
           comprobacion,
-          archivos: { ...lista, description: 'Todos los archivos que se crearán o modificarán' },
+          archivos: { ...lista, description: 'Todos los archivos que se crearán o modificarán: ruta relativa, carpeta ("src/icons/") o comodín ("docs/*.md")' },
           depende_de: dependencias,
         }, ['id', 'titulo', 'descripcion', 'comprobacion', 'archivos', 'depende_de']),
       },
@@ -86,8 +90,17 @@ const HERRAMIENTAS = [
   },
   {
     name: 'completar_paso',
-    description: 'Marca como terminado el paso que está desarrollando esta sesión.',
-    inputSchema: objeto({ id: texto, resumen: { ...texto, description: 'Qué se hizo, qué dio la comprobación y qué debe saber quien continúe, en pocas frases' } }, ['id', 'resumen']),
+    description: 'Entrega el paso que está desarrollando esta sesión. Si el usuario quiso revisarlo, espera su respuesta. Puede tardar muchos minutos.',
+    inputSchema: objeto({
+      id: texto,
+      resumen: { ...texto, description: 'Qué se hizo y qué debe saber quien continúe, en pocas frases' },
+      resultado: { ...texto, description: 'Qué comprobación hiciste de verdad y qué salió. Si no pudiste hacerla o algo falló, dilo' },
+    }, ['id', 'resumen', 'resultado']),
+  },
+  {
+    name: 'pedir_archivos',
+    description: 'Pide permiso al usuario para tocar archivos que el paso en desarrollo no anunció, y espera su respuesta. Puede tardar muchos minutos.',
+    inputSchema: objeto({ id: texto, archivos: { ...lista, minItems: 1 }, motivo: { ...texto, description: 'Por qué hacen falta en este paso' } }, ['id', 'archivos', 'motivo']),
   },
   {
     name: 'entregar_guia',
@@ -148,6 +161,8 @@ function siguiente(plan: Plan, sesion?: string): { t: string; esperar: boolean }
   if (plan.pasos.every(terminado)) return { t: `No quedan pasos: el plan ha terminado.${hechos}`, esperar: false };
   const propio = plan.pasos.find(p => p === pasoDeSesion(plan, sesion));
   if (propio) return { t: `Tienes "${propio.id}" en desarrollo. Termínalo con completar_paso.${hechos}`, esperar: false };
+  const revisando = enRevision(plan, sesion);
+  if (revisando) return { t: `El usuario está revisando "${revisando.id}". Llama a completar_paso con ese id para esperar su respuesta.${hechos}`, esperar: false };
   const guias = plan.pasos.filter(p => p.estado === 'preparando_guia').map(p => p.id);
   const libres = plan.pasos.filter(p => !bloqueos(plan, p).length
     && (p.estado === 'pendiente' || p.estado === 'cambios' || (p.estado === 'aceptado' && p.ejecutor === 'agente'))).map(p => p.id);
@@ -217,9 +232,34 @@ function presentar({ a, sesion }: Llamada): string {
     if (ajenos.length) {
       throw new Error(`No se puede reemplazar el plan: otros están haciendo ${ajenos.map(p => p.id).join(', ')}. Si ya no es así, pide al usuario que pulse "Reasignar" en esos pasos.`);
     }
+    borrarCopias(RAIZ);
     guardarPlan(RAIZ, plan);
     return `Plan mostrado al usuario. ${siguiente(plan, sesion).t}`;
   });
+}
+
+const indicaciones = (p: Paso) => p.indicaciones ? `\nINDICACIONES DEL USUARIO para este paso (mandan sobre la descripción): ${p.indicaciones}` : '';
+
+/** Las copias pueden tardar: se hacen antes de tomar el cerrojo, y dentro solo se completa lo que falte. */
+function prepararAntes(id: string, puede: (plan: Plan, p: Paso) => boolean) {
+  const plan = leerPlan(RAIZ), p = plan?.pasos.find(x => x.id === id);
+  if (plan && p?.estado === 'aceptado' && puede(plan, p)) prepararCopias(RAIZ, plan, p);
+}
+
+function empezar(plan: Plan, p: Paso, sesion?: string) {
+  p.estado = 'en_desarrollo';
+  p.sesion = sesion;
+  p.vigilado = true;
+  prepararCopias(RAIZ, plan, p);
+  guardarPlan(RAIZ, plan);
+}
+
+/** Correcciones que esta sesión todavía no ha recibido. */
+function recogerCorrecciones(plan: Plan, p: Paso): string {
+  if (!p.porCorregir) return '';
+  delete p.porCorregir;
+  guardarPlan(RAIZ, plan);
+  return `CORRECCIONES pedidas por el usuario en "${p.id}": ${p.correcciones}\nHazlas, repite la comprobación y vuelve a llamar a completar_paso.`;
 }
 
 /** Respuesta para quien solicita un paso ya decidido; undefined si el usuario aún no ha decidido. */
@@ -230,27 +270,29 @@ function resolver(plan: Plan, p: Paso, sesion?: string): string | undefined {
     case 'hecho': return `HECHO: ${p.resumen}. ${sigue()}`;
     case 'omitido': return `OMITIDO. No hagas este paso. ${sigue()}`;
     case 'cambios': return `CAMBIOS PEDIDOS por el usuario: ${p.comentario}\nAjusta el paso con revisar_paso y vuelve a solicitar la aprobación.`;
-    case 'preparando_guia': return `GUÍA PEDIDA. El usuario hará "${p.titulo}" con tu ayuda. No edites archivos: lee lo que necesites y llama a entregar_guia con todo el código y las instrucciones.`;
+    case 'preparando_guia': return `GUÍA PEDIDA. El usuario hará "${p.titulo}" con tu ayuda. No edites archivos: lee lo que necesites y llama a entregar_guia con todo el código y las instrucciones.${indicaciones(p)}`;
   }
   if (p.ejecutor === 'sesion') return `DELEGADO en otra sesión de Claude. No hagas este paso. ${sigue()}`;
   if (esDeHumano(p)) return `LO HACE EL USUARIO. No hagas este paso. ${sigue()}`;
-  if (p.estado === 'aceptado') {
-    p.estado = 'en_desarrollo';
-    p.sesion = sesion;
-    guardarPlan(RAIZ, plan);
-  } else if (p.sesion && p.sesion !== sesion) {
+  if (p.estado === 'aceptado') empezar(plan, p, sesion);
+  else if (p.sesion && p.sesion !== sesion) {
     throw new Error('Ese paso lo tiene otra conversación. Si ya no existe, pide al usuario que pulse "Reasignar".');
   }
-  return `APROBADO. Desarrolla solo "${p.titulo}".${p.comprobacion ? ` Antes de darlo por terminado, comprueba: ${p.comprobacion}` : ''}\nDespués llama a completar_paso.`;
+  if (p.estado === 'revision') return `El usuario está revisando este paso. Llama a completar_paso con el id "${p.id}" para esperar su respuesta.`;
+  const correcciones = recogerCorrecciones(plan, p);
+  if (correcciones) return correcciones;
+  return `APROBADO. Desarrolla solo "${p.titulo}".${p.comprobacion ? ` Antes de darlo por terminado, comprueba: ${p.comprobacion}` : ''}${indicaciones(p)}\nDespués llama a completar_paso.`;
 }
 
 async function solicitar({ a, sesion, cancelada }: Llamada): Promise<string> {
   const id = cadena(a, 'id');
-  const intento = (planId?: string) => conCerrojo(RAIZ, () => {
+  const intento = (planId?: string) => prepararAntes(id, (_, p) => p.ejecutor === 'agente') ?? conCerrojo(RAIZ, () => {
     const { plan, paso } = buscar(id);
     if (planId && plan.id !== planId) throw new Error('El plan se ha reemplazado por otro.');
     const propio = pasoDeSesion(plan, sesion);
     if (propio && propio !== paso) throw new Error(`Antes termina "${propio.id}" con completar_paso.`);
+    const revisando = enRevision(plan, sesion);
+    if (revisando && revisando !== paso) throw new Error(`El usuario está revisando "${revisando.id}". Llama a completar_paso con ese id y espera su respuesta.`);
     if (cancelada()) {
       paso.esperando = false;
       guardarPlan(RAIZ, plan);
@@ -302,16 +344,47 @@ const revisar = ({ a }: Llamada) => conCerrojo(RAIZ, () => {
   return 'Paso revisado. Vuelve a llamar a solicitar_aprobacion.';
 });
 
-const completar = ({ a, sesion }: Llamada) => conCerrojo(RAIZ, () => {
-  const { plan, paso } = buscar(cadena(a, 'id'));
-  if (pasoDeSesion(plan, sesion) !== paso) throw new Error('Esta sesión no tiene ese paso aprobado y en desarrollo. Es posible que el usuario lo haya reasignado: detente y consulta con él.');
-  paso.resumen = cadena(a, 'resumen');
-  paso.estado = 'hecho';
-  guardarPlan(RAIZ, plan);
-  return paso.ejecutor === 'sesion'
-    ? 'Paso completado. Tu trabajo termina aquí: resume al usuario lo que hiciste y no sigas con otros pasos.'
-    : `Paso completado. ${siguiente(plan, sesion).t}`;
-});
+/** Entrega el resultado. Si el usuario quiso revisarlo, espera a que lo apruebe o pida correcciones. */
+async function completar({ a, sesion, cancelada }: Llamada): Promise<string> {
+  const id = cadena(a, 'id');
+  const intento = () => {
+    // Comparar archivos puede tardar: se hace fuera del cerrojo.
+    const previo = buscar(id);
+    const cambios = previo.paso.vigilado && !previo.paso.porCorregir && pasoDeSesion(previo.plan, sesion) === previo.paso
+      ? calcularCambios(RAIZ, previo.plan, previo.paso, estadoGit(RAIZ)) : undefined;
+    return conCerrojo(RAIZ, () => {
+      const { plan, paso } = buscar(id);
+      const entregado = paso.sesion === sesion && paso.ronda !== undefined;
+      if (!(entregado && (paso.estado === 'revision' || paso.estado === 'hecho'))) {
+        if (pasoDeSesion(plan, sesion) !== paso) throw new Error('Esta sesión no tiene ese paso aprobado y en desarrollo. Es posible que el usuario lo haya reasignado: detente y consulta con él.');
+        const correcciones = recogerCorrecciones(plan, paso);
+        if (correcciones) return correcciones;
+        paso.resumen = cadena(a, 'resumen');
+        paso.resultado = cadena(a, 'resultado');
+        if (cambios) paso.cambios = cambios;
+        paso.ronda = (paso.ronda ?? 0) + 1;
+        paso.estado = paso.revisar ? 'revision' : 'hecho';
+        delete paso.peticion;
+        guardarPlan(RAIZ, plan);
+      }
+      if (paso.estado === 'revision') return undefined;
+      const bien = paso.revisar ? 'El usuario ha dado el paso por bueno.' : 'Paso completado.';
+      return paso.ejecutor === 'sesion'
+        ? `${bien} Tu trabajo termina aquí: resume al usuario lo que hiciste y no sigas con otros pasos.`
+        : `${bien} ${siguiente(plan, sesion).t}`;
+    });
+  };
+  const limite = Date.now() + ESPERA_MS;
+  let r = intento();
+  while (r === undefined) {
+    // Si se cancela, el resultado sigue esperando la revisión.
+    if (cancelada()) return 'Cancelado.';
+    if (Date.now() > limite) return 'El usuario aún no ha revisado el resultado. Vuelve a llamar a completar_paso con los mismos datos.';
+    await pausa(300);
+    if (buscar(id).paso.estado !== 'revision') r = intento();
+  }
+  return r;
+}
 
 const entregar = ({ a, sesion }: Llamada) => conCerrojo(RAIZ, () => {
   const { plan, paso } = buscar(cadena(a, 'id'));
@@ -331,22 +404,23 @@ const entregar = ({ a, sesion }: Llamada) => conCerrojo(RAIZ, () => {
   return `Guía entregada: el usuario hará el paso. ${siguiente(plan, sesion).t}`;
 });
 
-const tomar = ({ a, sesion }: Llamada) => conCerrojo(RAIZ, () => {
+const tomar = ({ a, sesion }: Llamada) => prepararAntes(cadena(a, 'id'), (plan, p) => p.ejecutor === 'sesion' && plan.autor !== sesion) ?? conCerrojo(RAIZ, () => {
   const { plan, paso } = buscar(cadena(a, 'id'));
   if (paso.ejecutor !== 'sesion' || !enMarcha(paso)) throw new Error('El usuario no ha delegado ese paso en otra sesión.');
   if (plan.autor && plan.autor === sesion) throw new Error('El usuario quiere que este paso lo haga otra sesión, no esta.');
   const propio = pasoDeSesion(plan, sesion);
   if (propio && propio !== paso) throw new Error(`Antes termina "${propio.id}" con completar_paso.`);
+  if (enRevision(plan, sesion)) throw new Error(`El usuario está revisando "${enRevision(plan, sesion)!.id}". Llama a completar_paso con ese id y espera su respuesta.`);
+  if (paso.estado === 'revision') throw new Error('El usuario está revisando ese paso.');
   if (paso.estado === 'en_desarrollo' && paso.sesion !== sesion) throw new Error('Ese paso ya lo está haciendo otra sesión.');
-  paso.estado = 'en_desarrollo';
-  paso.sesion = sesion;
-  guardarPlan(RAIZ, plan);
+  const correcciones = recogerCorrecciones(plan, paso);
+  if (paso.estado === 'aceptado') empezar(plan, paso, sesion);
   const previos = plan.pasos.filter(p => paso.depende_de.includes(p.id));
   const otros = plan.pasos.filter(p => p !== paso && enMarcha(p) && p.archivos.length);
   return [
     `Paso asignado a esta sesión. Desarrolla SOLO este paso y después llama a completar_paso con id "${paso.id}".`,
     `# Plan: ${plan.titulo}`, plan.contexto ?? '',
-    `# Tu paso: ${paso.titulo}`, paso.descripcion,
+    `# Tu paso: ${paso.titulo}`, paso.descripcion, indicaciones(paso).trim(), correcciones,
     paso.comprobacion ? `Cómo se comprueba: ${paso.comprobacion}` : '',
     paso.archivos.length ? `Archivos previstos: ${paso.archivos.join(', ')}` : '',
     previos.length ? `# Pasos previos\n${previos.map(p => `- ${p.titulo} (${p.estado}): ${p.resumen ?? 'sin resumen'}.${paso.motivos?.[p.id] ? ` Motivo de la dependencia: ${paso.motivos[p.id]}.` : ''} Archivos: ${p.archivos.join(', ') || 'no indicados'}`).join('\n')}` : '',
@@ -354,9 +428,47 @@ const tomar = ({ a, sesion }: Llamada) => conCerrojo(RAIZ, () => {
   ].filter(Boolean).join('\n\n');
 });
 
+/** Pide al usuario tocar archivos no anunciados y espera su respuesta. */
+async function pedirArchivos({ a, sesion, cancelada }: Llamada): Promise<string> {
+  const id = cadena(a, 'id'), motivo = cadena(a, 'motivo');
+  const archivos = cadenas(a, 'archivos').filter(Boolean);
+  if (!archivos.length) throw new Error('Indica al menos un archivo.');
+  for (const f of archivos) if (!dentro(RAIZ, f)) throw new Error(`"${f}" no es un archivo de este proyecto.`);
+  const intento = (primera: boolean) => conCerrojo(RAIZ, () => {
+    const { plan, paso } = buscar(id);
+    if (pasoDeSesion(plan, sesion) !== paso) throw new Error('Esta sesión ya no tiene ese paso en desarrollo. Detente y consulta con el usuario.');
+    if (cancelada()) {
+      delete paso.peticion;
+      guardarPlan(RAIZ, plan);
+      return 'Cancelado.';
+    }
+    const faltan = archivos.filter(f => !paso.archivos.includes(f) && !anunciado(RAIZ, paso, dentro(RAIZ, f)!));
+    if (!faltan.length) return 'PERMITIDO. Ya puedes tocar esos archivos en este paso.';
+    const negado = paso.denegado?.archivos.some(f => faltan.includes(f));
+    if (paso.denegado && !negado) delete paso.denegado; // era de otra petición
+    if (paso.denegado) {
+      const { comentario } = paso.denegado;
+      delete paso.denegado;
+      guardarPlan(RAIZ, plan);
+      return `NO PERMITIDO por el usuario${comentario ? `: ${comentario}` : ''}. Termina el paso sin tocar ${faltan.join(', ')} o explica al usuario por qué no es posible.`;
+    }
+    if (primera || !paso.peticion) { paso.peticion = { archivos: faltan, motivo }; guardarPlan(RAIZ, plan); }
+    return undefined;
+  });
+  const limite = Date.now() + ESPERA_MS;
+  let r = intento(true);
+  while (r === undefined) {
+    if (Date.now() > limite) return 'El usuario aún no ha respondido. Vuelve a llamar a pedir_archivos con los mismos datos.';
+    await pausa(300);
+    const { paso } = buscar(id);
+    if (cancelada() || paso.estado !== 'en_desarrollo' || !paso.peticion) r = intento(false);
+  }
+  return r;
+}
+
 const ACCIONES: Record<string, (l: Llamada) => string | Promise<string>> = {
   presentar_plan: presentar, solicitar_aprobacion: solicitar, revisar_paso: revisar, completar_paso: completar,
-  entregar_guia: entregar, esperar_avances: esperar, tomar_paso: tomar,
+  pedir_archivos: pedirArchivos, entregar_guia: entregar, esperar_avances: esperar, tomar_paso: tomar,
 };
 
 const enviar = (m: object) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n');
@@ -369,7 +481,7 @@ async function atender(m: { id?: unknown; method?: string; params?: any }) {
     case 'initialize':
       return enviar({ id: m.id, result: {
         protocolVersion: m.params?.protocolVersion ?? '2025-06-18',
-        capabilities: { tools: {} }, serverInfo: { name: 'pasos', version: '0.7.0' }, instructions: INSTRUCCIONES,
+        capabilities: { tools: {} }, serverInfo: { name: 'pasos', version: '0.8.0' }, instructions: INSTRUCCIONES,
       } });
     case 'ping': return enviar({ id: m.id, result: {} });
     case 'tools/list': return enviar({ id: m.id, result: { tools: HERRAMIENTAS } });

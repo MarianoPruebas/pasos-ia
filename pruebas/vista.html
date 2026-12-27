@@ -8,6 +8,8 @@ const datos={activo:true,pausa:false,plan:{id:'1',titulo:'Login con Google',paso
 P('modelo','Modelo de usuario','hecho',[],{ejecutor:'agente',resumen:'Tabla y tipos creados.'}),P('config','Configurar credenciales de Google','en_desarrollo',[],{ejecutor:'humano',deHumano:true}),
 P('sesiones','Guardar sesiones','en_desarrollo',['modelo'],{ejecutor:'sesion'}),
 P('ui','Pantalla de login','en_desarrollo',['modelo'],{ejecutor:'guia',deHumano:true,guia:{texto:'1. Crea el archivo.\n2. Ejecuta npm run dev y abre /login.',fragmentos:[{archivo:'src/ui.ts',descripcion:'Archivo nuevo completo',codigo:'export function Login() {\n  return boton("Entrar con Google", () => iniciarSesionConGoogle({ volverA: "/inicio" }));\n}',abrible:true,existe:false}]}}),
+P('correo','Correo de bienvenida','revision',['modelo'],{ejecutor:'agente',ronda:1,indicaciones:'Usa la plantilla que ya tenemos.',resumen:'Se envía un correo al registrarse por primera vez.',resultado:'npm test correo: 6 pruebas pasan.',cambios:[{archivo:'package.json',tipo:'modificado',anunciado:false,visible:true},{archivo:'src/correo.ts',tipo:'nuevo',anunciado:true,visible:true},{archivo:'src/correo.test.ts',tipo:'nuevo',anunciado:true,visible:true}]}),
+P('perfil','Página de perfil','en_desarrollo',['modelo'],{ejecutor:'sesion',peticion:{archivos:['src/rutas.ts'],motivo:'La página nueva necesita una ruta.',choca:[]}}),
 P('api','API de login','pendiente',['modelo'],{esperando:true,decidible:true,choca:['Guardar sesiones']}),
 P('pruebas','Pruebas','pendiente',['api','ui','sesiones','config'],{faltan:['api','ui']})]}};
 window.acquireVsCodeApi=()=>({postMessage(m){mensajes.push(m);if(m.tipo==='listo')setTimeout(()=>postMessage(datos))}});

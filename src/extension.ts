@@ -3,17 +3,12 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { Orden, Paso, Plan, archivosComunes, bloqueos, enMarcha, enPausa, esDeHumano, leerPlan, ordenar, rutaPausa, terminado } from './nucleo';
+import { Orden, Paso, Plan, archivosComunes, bloqueos, dentro, enMarcha, enPausa, esDeHumano, leerPlan, ordenar, rutaPausa, terminado } from './nucleo';
+import { leerCopia } from './copias';
 import { actualizar, conectar, desconectar, estaActivo } from './proyecto';
 import { Version, buscarVersion, descargar } from './version';
 
 const CADA_MS = 6 * 3600_000;
-
-/** Ruta absoluta de un archivo del proyecto; undefined si apunta fuera. */
-function dentro(raiz: string, archivo: string): string | undefined {
-  const abs = path.resolve(raiz, archivo), rel = path.relative(raiz, abs);
-  return rel && rel.split(path.sep)[0] !== '..' && !path.isAbsolute(rel) ? abs : undefined;
-}
 
 const esArchivo = (abs?: string) => !!abs && !!fs.statSync(abs, { throwIfNoEntry: false })?.isFile();
 
@@ -25,7 +20,9 @@ function resumir(p: Paso, bloqueado: boolean): [icono: string, texto: string, co
     case 'cambios': return ['edit', 'Cambios pedidos', 'charts.blue'];
     case 'preparando_guia': return ['sync', 'Claude prepara tu guía', 'charts.blue'];
     case 'aceptado': return p.ejecutor === 'sesion' ? ['arrow-right', 'Falta iniciar la otra sesión', 'charts.yellow'] : ['check', 'Aceptado, en cola', 'charts.blue'];
-    case 'en_desarrollo': return esDeHumano(p) ? ['person', 'Te toca a ti', 'charts.yellow'] : ['sync', 'En desarrollo', 'charts.blue'];
+    case 'revision': return ['eye', 'Espera tu revisión', 'charts.yellow'];
+    case 'en_desarrollo': if (p.peticion) return ['key', 'Pide tocar otros archivos', 'charts.yellow'];
+      return esDeHumano(p) ? ['person', 'Te toca a ti', 'charts.yellow'] : ['sync', 'En desarrollo', 'charts.blue'];
   }
   if (bloqueado) return ['lock', 'Bloqueado'];
   return p.esperando ? ['bell-dot', 'Espera tu aprobación', 'charts.yellow'] : ['circle-large-outline', 'Listo para revisar', 'charts.yellow'];
@@ -33,6 +30,7 @@ function resumir(p: Paso, bloqueado: boolean): [icono: string, texto: string, co
 
 function guiaMarkdown(p: Paso): string {
   const partes = [`# ${p.titulo}`, p.guia!.texto];
+  if (p.indicaciones) partes.push('## Lo que pediste', p.indicaciones);
   if (p.comprobacion) partes.push('## Cómo se comprueba', p.comprobacion);
   if (p.guia!.fragmentos.length) partes.push('## Código');
   for (const f of p.guia!.fragmentos) {
@@ -74,6 +72,8 @@ export function activate(ctx: vscode.ExtensionContext) {
           abribles: p.archivos.map(a => esArchivo(dentro(r, a))),
           // Dos trabajos a la vez sobre el mismo archivo se pisarían.
           choca: decidible ? plan.pasos.filter(o => o !== p && enMarcha(o) && archivosComunes(r, p, o).length).map(o => o.titulo) : [],
+          peticion: p.peticion && { ...p.peticion, choca: plan.pasos.filter(o => o !== p && enMarcha(o)
+            && archivosComunes(r, { ...p, archivos: p.peticion!.archivos }, o).length).map(o => o.titulo) },
           guia: p.guia && { ...p.guia, fragmentos: p.guia.fragmentos.map(f => {
             const abs = dentro(r, f.archivo);
             return { ...f, abrible: !!abs, existe: !!abs && fs.existsSync(abs) };
@@ -147,9 +147,40 @@ export function activate(ctx: vscode.ExtensionContext) {
     await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(abs), { viewColumn: vscode.ViewColumn.One, preview: false });
   }
 
+  // Una de las dos versiones de un archivo que cambió en un paso. "ronda" evita que VS Code reutilice la anterior.
+  type Copia = { plan: string; paso: string; lado: 'antes' | 'despues'; archivo: string; ronda?: number };
+  ctx.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider('pasos-copia', {
+    provideTextDocumentContent: uri => {
+      const c = JSON.parse(uri.query) as Copia, r = raiz();
+      const f = r && leerCopia(r, c.plan, c.paso, c.lado, c.archivo);
+      if (!f) return 'Esta copia ya no está disponible.';
+      return f.datos?.includes(0) ? '(archivo binario)' : f.datos?.toString('utf8').replace(/^\uFEFF/, '') ?? '';
+    },
+  }));
+  function lados(id: string, i: number) {
+    const { plan, paso } = pasoActual(id);
+    const c = paso.cambios?.[i];
+    if (!c?.visible) throw new Error('de ese archivo no hay una versión anterior con la que comparar.');
+    const uri = (lado: Copia['lado']) => vscode.Uri.from({ scheme: 'pasos-copia', path: '/' + c.archivo, query: JSON.stringify({ plan: plan.id, paso: paso.id, lado, archivo: c.archivo, ronda: paso.ronda } satisfies Copia) });
+    return { c, paso, antes: uri('antes'), despues: uri('despues') };
+  }
+  async function verCambio(id: string, i: number) {
+    const { c, paso, antes, despues } = lados(id, i);
+    await vscode.commands.executeCommand('vscode.diff', antes, despues, `${c.archivo} (${paso.titulo})`, { viewColumn: vscode.ViewColumn.One, preview: true });
+  }
+  async function verCambios(id: string) {
+    const { r, paso } = pasoActual(id);
+    const visibles = (paso.cambios ?? []).map((c, i) => ({ c, i })).filter(x => x.c.visible);
+    if (visibles.length === 1) return verCambio(id, visibles[0].i);
+    await vscode.commands.executeCommand('vscode.changes', `Cambios de "${paso.titulo}"`, visibles.map(({ c, i }) => {
+      const { antes, despues } = lados(id, i);
+      return [vscode.Uri.file(path.join(r, c.archivo)), c.tipo === 'nuevo' ? undefined : antes, c.tipo === 'borrado' ? undefined : despues];
+    }));
+  }
+
   /** Cómo le gusta ver el diagrama al usuario. Vale para todos sus proyectos. */
-  const guardarPrefs = (p: { compacta?: unknown; vertical?: unknown; ancho?: unknown }) =>
-    ctx.globalState.update('vista', { compacta: !!p.compacta, vertical: !!p.vertical, ancho: Number(p.ancho) || 380 });
+  const guardarPrefs = (p: { compacta?: unknown; vertical?: unknown; ancho?: unknown; revisar?: unknown }) =>
+    ctx.globalState.update('vista', { compacta: !!p.compacta, vertical: !!p.vertical, ancho: Number(p.ancho) || 380, revisar: p.revisar !== false });
 
   ctx.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider('pasos-guia', {
     provideTextDocumentContent: uri => {
@@ -208,6 +239,8 @@ export function activate(ctx: vscode.ExtensionContext) {
       if (m.tipo === 'verGuia') void intentar(() => verGuia(m.id));
       if (m.tipo === 'copiar') void intentar(() => copiar(m.id, m.i));
       if (m.tipo === 'abrirArchivoPaso') void intentar(() => abrirArchivoPaso(m.id, m.i));
+      if (m.tipo === 'verCambio') void intentar(() => verCambio(m.id, m.i));
+      if (m.tipo === 'verCambios') void intentar(() => verCambios(m.id));
       if (m.tipo === 'preferencias') void intentar(() => guardarPrefs(m.prefs));
       if (m.tipo === 'abrirArchivo') void intentar(() => abrirFragmento(m.id, m.i));
     });
@@ -239,11 +272,13 @@ export function activate(ctx: vscode.ExtensionContext) {
 
     if (!v.activo) { barra.hide(); return; }
     const pasos = v.plan?.pasos ?? [];
-    const espera = pasos.find(p => p.esperando && p.decidible);
+    // Lo que tiene a Claude parado hasta que el usuario responda.
+    const espera = pasos.find(p => p.esperando && p.decidible) ?? pasos.find(p => p.peticion) ?? pasos.find(p => p.estado === 'revision');
+    const que = !espera ? '' : espera.estado === 'revision' ? 'revisar resultado' : espera.peticion ? 'dar permiso' : 'aprobar paso';
     const tuyo = pasos.find(p => p.deHumano && p.estado === 'en_desarrollo');
     const hechos = pasos.filter(terminado).length;
     barra.text = v.pausa ? '$(debug-pause) Pasos IA en pausa'
-      : espera ? '$(bell-dot) Pasos IA: aprobar paso' : tuyo ? `$(person) Pasos IA: te toca "${tuyo.titulo}"` : `$(type-hierarchy) Pasos IA ${hechos}/${pasos.length}`;
+      : espera ? `$(bell-dot) Pasos IA: ${que}` : tuyo ? `$(person) Pasos IA: te toca "${tuyo.titulo}"` : `$(type-hierarchy) Pasos IA ${hechos}/${pasos.length}`;
     barra.tooltip = v.plan?.titulo ?? 'Sin plan todavía';
     barra.backgroundColor = v.pausa || espera ? new vscode.ThemeColor('statusBarItem.warningBackground') : undefined;
     barra.show();
@@ -252,9 +287,10 @@ export function activate(ctx: vscode.ExtensionContext) {
       planVisto = v.plan.id;
       if (!inicial) abrir();
     }
-    const clave = espera && v.plan ? `${v.plan.id}/${espera.id}/${espera.revision}` : '';
+    const clave = espera && v.plan ? `${v.plan.id}/${espera.id}/${espera.revision}/${que}/${espera.ronda ?? 0}/${espera.peticion?.archivos ?? ''}` : '';
     if (espera && clave !== avisado && !panel?.visible) {
-      void vscode.window.showInformationMessage(`Claude espera tu aprobación: ${espera.titulo}`, 'Ver paso').then(x => { if (x) abrir(); });
+      void vscode.window.showInformationMessage(espera.estado === 'revision' ? `Paso terminado, espera tu revisión: ${espera.titulo}`
+        : espera.peticion ? `Claude pide permiso para tocar otros archivos: ${espera.titulo}` : `Claude espera tu aprobación: ${espera.titulo}`, 'Ver paso').then(x => { if (x) abrir(espera.id); });
     }
     if (clave) avisado = clave;
   }
@@ -341,5 +377,5 @@ export function activate(ctx: vscode.ExtensionContext) {
   const reloj = setInterval(refrescar, 500);
   ctx.subscriptions.push({ dispose: () => clearInterval(reloj) });
 
-  return { vista, mandar, abrirSesion, abrirFragmento, abrirArchivoPaso, verGuia, buscarSiToca, lista: () => pasosLista().map(p => [p.titulo, resumir(p, p.faltan.length > 0)[1]]), panelAbierto: () => !!panel };
+  return { vista, mandar, abrirSesion, abrirFragmento, abrirArchivoPaso, verCambio, verCambios, verGuia, buscarSiToca, lista: () => pasosLista().map(p => [p.titulo, resumir(p, p.faltan.length > 0)[1]]), panelAbierto: () => !!panel };
 }

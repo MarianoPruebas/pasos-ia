@@ -1,11 +1,11 @@
 // Prueba los servidores MCP (uno por sesión) y el hook reales en un proyecto temporal.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as readline from 'node:readline';
-import { ordenar, leerPlan } from '../src/nucleo.ts';
+import { anunciado, ordenar, leerPlan } from '../src/nucleo.ts';
 
 const dist = path.join(import.meta.dirname, '..', 'dist');
 const raiz = fs.mkdtempSync(path.join(os.tmpdir(), 'pasos ñ '));
@@ -50,7 +50,12 @@ function sesion(id: string) {
       const r = (await rpc('tools/call', { name, arguments: h.updatedInput })).result;
       return { t: r.content[0].text as string, e: r.isError as boolean };
     },
-    puede: async (tool = 'Edit', input: object = { file_path: path.join(raiz, 'src/a.ts') }) => (await hook(id, tool, input))?.permissionDecision !== 'deny',
+    puede: async (tool = 'Edit', input: object = { file_path: path.join(raiz, 'src/a.ts') }) => {
+      // Aquí solo importa si la sesión tiene un paso; los archivos no anunciados se prueban aparte.
+      const h = await hook(id, tool, input);
+      return h?.permissionDecision !== 'deny' || /no está entre los archivos/.test(h.permissionDecisionReason);
+    },
+    motivo: async (archivo: string) => (await hook(id, 'Write', { file_path: path.join(raiz, archivo) }))?.permissionDecisionReason as string | undefined,
   };
 }
 
@@ -59,7 +64,7 @@ try {
   assert.equal((await A.rpc('initialize', { protocolVersion: '2025-06-18' })).result.protocolVersion, '2025-06-18');
   const { instructions } = (await A.rpc('initialize')).result;
   assert.ok(instructions.length < 4096, `Claude Code cortaría las instrucciones: ${instructions.length}`);
-  assert.equal((await A.rpc('tools/list')).result.tools.length, 7);
+  assert.equal((await A.rpc('tools/list')).result.tools.length, 8);
 
   // Sin plan
   assert.deepEqual(await Promise.all([A.puede(), A.puede('Bash', { command: 'ls' }), A.puede('Write', { file_path: path.join(os.tmpdir(), 'x') })]), [false, false, true]);
@@ -114,8 +119,8 @@ try {
   assert.deepEqual(await Promise.all([A.puede(), B.puede(), A.puede('Bash', { command: 'npm test' }), A.puede('Bash', { command: 'echo > .pasos/pausa' }),
     A.puede('Edit', { file_path: path.join(raiz, '.pasos/plan.json') }), A.puede('Edit', { file_path: path.join(raiz, '.claude/settings.local.json') })]),
   [true, false, true, false, false, false]);
-  assert.equal((await B.usar('completar_paso', { id: 'a', resumen: 'r' })).e, true, 'otra sesión no completa mi paso');
-  await A.usar('completar_paso', { id: 'a', resumen: 'hecho a' });
+  assert.equal((await B.usar('completar_paso', { id: 'a', resumen: 'r', resultado: 'pasa' })).e, true, 'otra sesión no completa mi paso');
+  await A.usar('completar_paso', { id: 'a', resumen: 'hecho a', resultado: 'pasa' });
 
   // b: otra sesión. c: el usuario solo. d: el usuario con guía. Todos a la vez.
   r = A.usar('solicitar_aprobacion', { id: 'b' });
@@ -129,7 +134,7 @@ try {
 
   orden('c', 'aceptar', { ejecutor: 'humano' });
   assert.match((await A.usar('solicitar_aprobacion', { id: 'c' })).t, /^LO HACE EL USUARIO/);
-  assert.equal((await A.usar('completar_paso', { id: 'c', resumen: 'r' })).e, true, 'el agente no completa el paso del usuario');
+  assert.equal((await A.usar('completar_paso', { id: 'c', resumen: 'r', resultado: 'pasa' })).e, true, 'el agente no completa el paso del usuario');
   assert.match((await A.usar('presentar_plan', { titulo: 't', contexto: 'c', pasos: [def('x')] })).t, /No se puede reemplazar/);
 
   orden('d', 'aceptar', { ejecutor: 'guia' });
@@ -147,7 +152,7 @@ try {
   orden('d', 'terminar', { comentario: '' });
   await espera(500);
   assert.equal(libre, false);
-  const fin = B.usar('completar_paso', { id: 'b', resumen: 'hecho b' });
+  const fin = B.usar('completar_paso', { id: 'b', resumen: 'hecho b', resultado: 'pasa' });
   orden('c', 'terminar', { comentario: 'usé zod' });
   assert.match((await fin).t, /termina aquí/);
   const av = (await r).t;
@@ -160,7 +165,7 @@ try {
   assert.equal(await B.puede(), true);
   assert.equal(orden('e', 'reasignar'), true);
   assert.equal(await B.puede(), false);
-  assert.match((await B.usar('completar_paso', { id: 'e', resumen: 'r' })).t, /reasignado/);
+  assert.match((await B.usar('completar_paso', { id: 'e', resumen: 'r', resultado: 'pasa' })).t, /reasignado/);
   orden('e', 'omitir');
   assert.match((await A.usar('solicitar_aprobacion', { id: 'e' })).t, /^OMITIDO/);
 
@@ -178,9 +183,81 @@ try {
   Object.assign(viejo.pasos[0], { estado: 'en_desarrollo', ejecutor: undefined, sesion: undefined });
   fs.writeFileSync(path.join(raiz, '.pasos', 'plan.json'), JSON.stringify(viejo));
   assert.equal(await A.puede(), true);
-  assert.equal((await A.usar('completar_paso', { id: 'a', resumen: 'r' })).e, false);
+  assert.equal((await A.usar('completar_paso', { id: 'a', resumen: 'r', resultado: 'pasa' })).e, false);
   fs.writeFileSync(path.join(raiz, '.pasos', 'pausa'), '');
   assert.equal(await A.puede(), true);
+  fs.rmSync(path.join(raiz, '.pasos', 'pausa'));
+
+  // Cómo se anuncian los archivos
+  const an = (a: string, f: string) => anunciado(raiz, { archivos: [a] } as any, path.join(raiz, f));
+  fs.mkdirSync(path.join(raiz, 'carpeta'));
+  assert.deepEqual([an('./src/A.ts', 'src/a.ts'), an('src\\a.ts', 'src/a.ts'), an('src/', 'src/x/y.ts'), an('carpeta', 'carpeta/x'), an('src/*.ts', 'src/a.ts'), an('src/**/*.ts', 'src/a.ts'), an('src/**', 'src/x/a.ts')], Array(7).fill(true));
+  assert.deepEqual([an('src/a.ts', 'src/a.tsx'), an('src', 'src2/a.ts'), an('src/*.ts', 'src/x/a.ts'), an('src/*.ts', 'src/aXts'), an('a(b).ts', 'ab.ts')], Array(5).fill(false));
+
+  // Indicaciones, permiso para más archivos, revisión y correcciones, en un proyecto con Git
+  const git = (...x: string[]) => execFileSync('git', ['-c', 'user.name=p', '-c', 'user.email=p@p', '-c', 'core.autocrlf=false', ...x], { cwd: raiz, stdio: 'pipe' });
+  const f = (n: string) => path.join(raiz, n);
+  fs.writeFileSync(f('uno.txt'), 'uno\n'); fs.writeFileSync(f('orden.txt'), 'original\n'); fs.writeFileSync(f('sucio.txt'), 'a\n'); fs.writeFileSync(f('borrame.txt'), 'x\n');
+  git('init', '-q'); git('add', '-A'); git('commit', '-qm', 'i');
+  fs.writeFileSync(f('sucio.txt'), 'ya cambiado\n');
+  await A.usar('presentar_plan', { titulo: 't', contexto: 'c', pasos: [def('uno', [], ['uno.txt', 'nuevo.txt', 'igual.txt']), def('dos', ['uno'], ['dos.txt'])] });
+  orden('uno', 'aceptar', { ejecutor: 'agente', revisar: true, indicaciones: ' usa zod ' });
+  assert.match((await A.usar('solicitar_aprobacion', { id: 'uno' })).t, /^APROBADO[^]*INDICACIONES[^]*usa zod/);
+  assert.equal(await A.motivo('uno.txt'), undefined);
+  assert.match((await A.motivo('extra.txt'))!, /"extra\.txt" no está entre los archivos[^]*pedir_archivos/);
+  assert.match((await A.usar('pedir_archivos', { id: 'uno', archivos: ['../x'], motivo: 'm' })).t, /no es un archivo de este proyecto/);
+  assert.equal((await B.usar('pedir_archivos', { id: 'uno', archivos: ['x'], motivo: 'm' })).e, true);
+  r = A.usar('pedir_archivos', { id: 'uno', archivos: ['extra.txt', 'uno.txt'], motivo: 'hace falta' });
+  await espera(500);
+  assert.deepEqual(paso('uno').peticion, { archivos: ['extra.txt'], motivo: 'hace falta' });
+  orden('uno', 'denegar', { comentario: 'usa otro' });
+  assert.match((await r).t, /^NO PERMITIDO[^]*usa otro/);
+  assert.ok(await A.motivo('extra.txt'));
+  r = A.usar('pedir_archivos', { id: 'uno', archivos: ['extra.txt'], motivo: 'de verdad' });
+  await espera(500);
+  orden('uno', 'permitir');
+  assert.match((await r).t, /^PERMITIDO/);
+  assert.equal(await A.motivo('extra.txt'), undefined);
+
+  fs.writeFileSync(f('uno.txt'), 'uno cambiado\n'); fs.writeFileSync(f('nuevo.txt'), 'n\n'); fs.writeFileSync(f('extra.txt'), 'e\n');
+  // Con un comando: el hook no lo ve, pero Git sí.
+  fs.writeFileSync(f('orden.txt'), 'por comando\n'); fs.writeFileSync(f('sucio.txt'), 'otra vez, más largo\n'); fs.rmSync(f('borrame.txt'));
+  r = A.usar('completar_paso', { id: 'uno', resumen: 'r1', resultado: '3 pruebas pasan' });
+  await espera(1500);
+  assert.equal(paso('uno').estado, 'revision');
+  assert.deepEqual(paso('uno').cambios!.map(c => [c.archivo, c.tipo, c.anunciado, c.visible]), [
+    ['borrame.txt', 'borrado', false, true], ['orden.txt', 'modificado', false, true], ['sucio.txt', 'modificado', false, false],
+    ['extra.txt', 'nuevo', true, true], ['nuevo.txt', 'nuevo', true, true], ['uno.txt', 'modificado', true, true]]);
+  assert.equal(await A.puede(), false, 'en revisión no se edita');
+  assert.equal(orden('dos', 'aceptar', { ejecutor: 'agente' }), false, 'lo que depende espera a la revisión');
+  assert.match((await A.usar('esperar_avances')).t, /está revisando "uno"/);
+  assert.equal(orden('uno', 'corregir', { comentario: ' ' }), false);
+  orden('uno', 'corregir', { comentario: 'falta el caso vacío' });
+  assert.match((await r).t, /^CORRECCIONES[^]*caso vacío/);
+  assert.equal(await A.motivo('uno.txt'), undefined);
+  fs.writeFileSync(f('uno.txt'), 'uno\n'); // vuelve a como estaba: deja de contar como cambio
+  r = A.usar('completar_paso', { id: 'uno', resumen: 'r2', resultado: 'pasa' });
+  await espera(1500);
+  // Se interrumpe la espera, se piden correcciones y la siguiente llamada las entrega sin dar el paso por terminado.
+  A.cancelar();
+  await espera(500);
+  assert.deepEqual([paso('uno').estado, paso('uno').ronda, paso('uno').cambios!.some(c => c.archivo === 'uno.txt')], ['revision', 2, false]);
+  orden('uno', 'corregir', { comentario: 'otra cosa' });
+  assert.match((await A.usar('completar_paso', { id: 'uno', resumen: 'r2', resultado: 'pasa' })).t, /^CORRECCIONES[^]*otra cosa/);
+  r = A.usar('completar_paso', { id: 'uno', resumen: 'r3', resultado: 'pasa' });
+  await espera(1500);
+  orden('uno', 'aprobar');
+  assert.match((await r).t, /por bueno[^]*disponibles: dos/);
+  assert.equal((await A.usar('completar_paso', { id: 'dos', resumen: 'r' })).e, true);
+
+  // Sin revisión, el paso de otra sesión se cierra solo
+  orden('dos', 'aceptar', { ejecutor: 'sesion', revisar: false, indicaciones: 'corto' });
+  assert.match((await B.usar('tomar_paso', { id: 'dos' })).t, /INDICACIONES[^]*corto/);
+  assert.equal((await B.usar('completar_paso', { id: 'dos', resumen: 'r' })).e, true, 'falta el resultado de la comprobación');
+  assert.match((await B.usar('completar_paso', { id: 'dos', resumen: 'r', resultado: 'x' })).t, /^Paso completado[^]*termina aquí/);
+  assert.deepEqual(paso('dos').cambios, [], 'lo que cambió otro paso no se le atribuye');
+  await A.usar('presentar_plan', { titulo: 't', contexto: 'c', pasos: [def('z')] });
+  assert.equal(fs.existsSync(path.join(raiz, '.pasos', 'copias')), false);
   console.log('OK: servidores y hook');
 } finally {
   await Promise.all(servidores.map(s => new Promise(ok => { s.on('exit', ok); s.kill(); })));

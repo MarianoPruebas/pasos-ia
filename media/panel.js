@@ -6,6 +6,7 @@
     hecho: ['check', 'Hecho'], en_desarrollo: ['giro', 'En desarrollo'], cambios: ['lapiz', 'Cambios pedidos'],
     omitido: ['raya', 'Omitido'], espera: ['campana', 'Espera tu aprobación'], aceptado: ['reloj', 'Aceptado, en cola'],
     sin_abrir: ['flecha', 'Falta iniciar la otra sesión'], preparando_guia: ['giro', 'Claude prepara tu guía'], tuyo: ['aviso', 'Te toca a ti'],
+    revision: ['ojo', 'Espera tu revisión'], permiso: ['llave', 'Pide tocar otros archivos'],
     listo: ['circulo', 'Listo para revisar'], bloqueado: ['candado', 'Bloqueado'],
   };
   // Trazos sobre una cuadrícula de 16 × 16.
@@ -13,6 +14,8 @@
     check: 'M3 8.5l3.2 3.2L13 4.8', giro: 'M13 8a5 5 0 1 1-1.6-3.7M13 2.2v2.9h-2.9', lapiz: 'M3 13l.7-2.8L10.8 3 13 5.2l-7.2 7.1z',
     raya: 'M4 8h8', campana: 'M3 12h10l-1-1.5V7a4 4 0 0 0-8 0v3.5zM7 14h2', reloj: 'M8 2.5a5.5 5.5 0 1 1 0 11a5.5 5.5 0 0 1 0-11zM8 5v3l2 1.5',
     flecha: 'M3 8h9M8.5 4.5L12 8l-3.5 3.5', candado: 'M4 7.5h8V13H4zM5.5 7.5v-2a2.5 2.5 0 0 1 5 0v2', circulo: 'M8 3a5 5 0 1 1 0 10A5 5 0 0 1 8 3z',
+    ojo: 'M1.8 8C3.5 5 5.6 3.8 8 3.8S12.5 5 14.2 8C12.5 11 10.4 12.2 8 12.2S3.5 11 1.8 8zM8 6.2a1.8 1.8 0 1 1 0 3.6a1.8 1.8 0 0 1 0-3.6z',
+    llave: 'M5.2 5.6a2.4 2.4 0 1 1 0 4.8a2.4 2.4 0 0 1 0-4.8zM7.6 8H14v2.2M11.5 8v1.8',
     aviso: 'M8 3v6M8 12v.6', agente: 'M3.5 6h9v6.5h-9zM8 6V3.5M6 8.7v1M10 8.7v1', sesion: 'M2.5 3.5h11V11H7l-3 2.5V11H2.5z',
     humano: 'M8 2.8a2.4 2.4 0 1 1 0 4.8a2.4 2.4 0 0 1 0-4.8zM3.5 13.5c0-2.6 2-4 4.5-4s4.5 1.4 4.5 4',
     guia: 'M8 4.5C6.5 3.3 4.5 3 2.5 3.2v9c2-.2 4 .1 5.5 1.3 1.5-1.2 3.5-1.5 5.5-1.3v-9C11.5 3 9.5 3.3 8 4.5zM8 4.5v9',
@@ -36,6 +39,7 @@
 
   const situacion = p => p.estado === 'aceptado' && p.ejecutor === 'sesion' ? 'sin_abrir'
     : p.estado === 'en_desarrollo' && p.deHumano ? 'tuyo'
+    : p.estado === 'en_desarrollo' && p.peticion ? 'permiso'
     : p.estado !== 'pendiente' ? p.estado : p.faltan.length ? 'bloqueado' : p.esperando ? 'espera' : 'listo';
 
   function el(tag, props = {}, ...hijos) {
@@ -220,12 +224,14 @@
   }
 
   /** Lo que espera algo del usuario. Primero, lo que tiene a Claude parado. */
-  const ORDEN_TURNO = ['espera', 'sin_abrir', 'tuyo', 'listo'];
+  const PARADOS = ['espera', 'permiso', 'revision'];
+  const ORDEN_TURNO = [...PARADOS, 'sin_abrir', 'tuyo', 'listo'];
   const pendientes = pasos => pasos.filter(p => ORDEN_TURNO.includes(situacion(p))).sort((a, b) => ORDEN_TURNO.indexOf(situacion(a)) - ORDEN_TURNO.indexOf(situacion(b)));
   function turno(pasos) {
     const mios = pendientes(pasos);
     const cuantos = (...s) => mios.filter(p => s.includes(situacion(p))).length;
-    const frases = [[cuantos('espera', 'listo'), 'paso espera tu decisión', 'pasos esperan tu decisión'], [cuantos('sin_abrir'), 'sesión por iniciar', 'sesiones por iniciar'],
+    const frases = [[cuantos('espera', 'listo'), 'paso espera tu decisión', 'pasos esperan tu decisión'], [cuantos('permiso'), 'paso pide permiso', 'pasos piden permiso'], [cuantos('revision'), 'paso por revisar', 'pasos por revisar'],
+      [cuantos('sin_abrir'), 'sesión por iniciar', 'sesiones por iniciar'],
       [cuantos('tuyo'), 'paso para que lo desarrolles tú', 'pasos para que los desarrolles tú']]
       .filter(f => f[0]).map(([n, uno, varios]) => `${n} ${n === 1 ? uno : varios}`);
     const d = el('div', { className: `turno${mios.length ? ' pendiente' : ''}` });
@@ -252,15 +258,18 @@
     if (p.decidible) {
       if (p.choca.length) lista.push([`Comparte archivos con: ${p.choca.join(', ')}`]);
       lista.push(['Aceptar y que lo haga:']);
-      for (const [valor, texto] of OPCIONES) lista.push([texto, () => mandar(plan, p, 'aceptar', { ejecutor: valor })]);
+      for (const [valor, texto] of OPCIONES) lista.push([texto, () => aceptar(plan, p, valor)]);
       lista.push(['Otras opciones:'], ['Pedir cambios...', () => pedirCambios(p)],
         ['Omitir', () => mandar(plan, p, 'omitir')]);
     }
+    if (sit === 'revision') lista.push(['Dar por bueno', () => mandar(plan, p, 'aprobar')], ['Pedir correcciones...', () => pedirCambios(p)]);
+    if (sit === 'permiso') lista.push(['Permitir los archivos', () => mandar(plan, p, 'permitir')], ['No permitir', () => mandar(plan, p, 'denegar', { comentario: '' })]);
+    if (p.cambios?.some(c => c.visible)) lista.push(['Ver los cambios', () => vscode.postMessage({ tipo: 'verCambios', id: p.id })]);
     if (sit === 'bloqueado') lista.push([`Antes debe terminar: ${p.faltan.map(id => plan.pasos.find(x => x.id === id).titulo).join(', ')}`]);
     if (sit === 'sin_abrir') lista.push(['Abrir la sesión otra vez', () => vscode.postMessage({ tipo: 'abrirSesion', id: p.id })]);
     if (p.guia) lista.push(['Ver guía completa', () => vscode.postMessage({ tipo: 'verGuia', id: p.id })]);
     if (sit === 'tuyo') lista.push(['Marcar como terminado', () => mandar(plan, p, 'terminar', { comentario: borradores[`${plan.id}/${p.id}/${p.revision}`] ?? '' })]);
-    if (['aceptado', 'preparando_guia', 'en_desarrollo'].includes(p.estado)) lista.push(['Reasignar', () => mandar(plan, p, 'reasignar')]);
+    if (['aceptado', 'preparando_guia', 'en_desarrollo', 'revision'].includes(p.estado)) lista.push(['Reasignar', () => mandar(plan, p, 'reasignar')]);
     lista.push(['Ver detalle', verDetalle]);
     return lista;
   }
@@ -313,7 +322,29 @@
     elegir(p.id, camino === p.id);
     document.getElementById('nota')?.focus();
   }
+  /** Acepta con las indicaciones escritas en el panel y la preferencia de revisión, también desde el menú. */
+  function aceptar(plan, p, ejecutor) {
+    mandar(plan, p, 'aceptar', { ejecutor, revisar: prefs.revisar, indicaciones: ejecutor === 'humano' ? '' : borradores[claveDe(p) + '/i'] ?? '' });
+  }
   const boton = (clase, textContent, onclick, id = '') => el('button', { className: clase, textContent, onclick, id });
+
+  /** Lo que se hizo en el paso: resumen, comprobación y archivos cambiados. */
+  function entrega(p) {
+    const r = [];
+    if (p.resumen) r.push(el('h3', { textContent: 'Resultado' }), el('p', { className: 'texto', textContent: p.resumen }));
+    if (p.resultado) r.push(el('h3', { textContent: 'Comprobación, según Claude' }), el('p', { className: 'texto', textContent: p.resultado }));
+    if (!p.cambios) return r;
+    r.push(el('h3', { textContent: `Archivos cambiados (${p.cambios.length})` }));
+    if (!p.cambios.length) r.push(el('p', { className: 'texto', textContent: 'No se ha detectado ningún cambio.' }));
+    const fuera = p.cambios.filter(c => !c.anunciado).length;
+    if (fuera) r.push(el('p', { className: 'choque', textContent: fuera === 1 ? 'Un archivo no estaba anunciado en el paso.' : `${fuera} archivos no estaban anunciados en el paso.` }));
+    r.push(el('ul', { className: 'cambios-lista' }, ...p.cambios.map((c, i) => el('li', {},
+      c.visible ? el('button', { className: 'enlace', title: 'Ver qué ha cambiado', onclick: () => vscode.postMessage({ tipo: 'verCambio', id: p.id, i }) }, el('code', { textContent: c.archivo }))
+        : el('code', { textContent: c.archivo, title: 'No hay una versión anterior con la que comparar' }),
+      el('small', { textContent: ` ${c.tipo}${c.anunciado ? '' : ', no anunciado'}` })))));
+    if (p.cambios.filter(c => c.visible).length > 1) r.push(el('div', { className: 'acciones' }, boton('secundario', 'Ver todos los cambios', () => vscode.postMessage({ tipo: 'verCambios', id: p.id }))));
+    return r;
+  }
 
   function detalle(plan, p) {
     const sit = situacion(p), [dibujo, etiqueta] = TEXTO[sit];
@@ -324,10 +355,16 @@
       el('p', { className: `estado ${sit}` }, icono(dibujo, 'marca'), el('span', { textContent: etiqueta + (sit === 'bloqueado' ? ` por: ${p.faltan.map(nombre).join(', ')}` : '') })));
     if (p.ejecutor) d.append(el('p', { className: 'estado' }, icono(p.ejecutor), el('span', { textContent: `Lo hace: ${QUIEN[p.ejecutor]}` })));
     if (p.choca.length) d.append(el('p', { className: 'choque', textContent: `Toca los mismos archivos que un paso en marcha: ${p.choca.join(', ')}. Conviene esperar a que termine.` }));
+    if (sit === 'permiso') d.append(el('h3', { textContent: 'Archivos que no estaban anunciados' }), el('ul', {}, ...p.peticion.archivos.map(a => el('li', {}, el('code', { textContent: a })))),
+      el('p', { className: 'texto', textContent: p.peticion.motivo }),
+      p.peticion.choca.length ? el('p', { className: 'choque', textContent: `Otro paso en marcha usa esos archivos: ${p.peticion.choca.join(', ')}.` }) : '');
+    if (sit === 'revision' || p.estado === 'hecho') d.append(...entrega(p));
+    if (p.correcciones) d.append(el('h3', { textContent: 'Correcciones que pediste' }), el('p', { className: 'texto', textContent: p.correcciones }));
+    if (p.indicaciones) d.append(el('h3', { textContent: 'Indicaciones que diste' }), el('p', { className: 'texto', textContent: p.indicaciones }));
+    if (sit === 'revision' || sit === 'permiso') d.append(el('h3', { textContent: sit === 'revision' ? 'Qué había que hacer' : 'Qué hay que hacer' }));
     d.append(el('p', { className: 'texto', textContent: p.descripcion }));
     if (sit === 'sin_abrir') d.append(el('p', { className: 'texto', textContent: 'En la pestaña nueva de Claude, pulsa Enter para enviar el encargo.' }));
     if (p.comentario) d.append(el('h3', { textContent: 'Cambios que pediste' }), el('p', { className: 'texto', textContent: p.comentario }));
-    if (p.resumen) d.append(el('h3', { textContent: 'Resultado' }), el('p', { className: 'texto', textContent: p.resumen }));
     if (p.comprobacion) d.append(el('h3', { textContent: 'Cómo se comprueba' }), el('p', { className: 'texto', textContent: p.comprobacion }));
     if (p.depende_de.length) d.append(el('h3', { textContent: 'Depende de' }), el('ul', {}, ...p.depende_de.map(id =>
       el('li', { className: 'texto' }, irA(id), p.motivos?.[id] ? `: ${p.motivos[id]}` : ''))));
@@ -354,13 +391,31 @@
     const sit = situacion(p), clave = claveDe(p);
     const enviar = (accion, extra) => mandar(plan, p, accion, extra);
     const nota = placeholder => el('textarea', { id: 'nota', rows: 3, placeholder, value: borradores[clave] ?? '' });
-    if (p.decidible && pidiendo === clave) {
-      const n = nota('Qué quieres que cambie en este paso');
-      const pedir = boton('principal', 'Enviar a Claude', () => enviar('cambios', { comentario: n.value }));
+    const revisando = sit === 'revision';
+    if ((p.decidible || revisando) && pidiendo === clave) {
+      const n = nota(revisando ? 'Qué hay que corregir' : 'Qué quieres que cambie en este paso');
+      const pedir = boton('principal', 'Enviar a Claude', () => {
+        const comentario = n.value;
+        pidiendo = undefined;
+        delete borradores[clave];
+        enviar(revisando ? 'corregir' : 'cambios', { comentario });
+      });
       pedir.disabled = !n.value.trim();
       n.oninput = () => { borradores[clave] = n.value; pedir.disabled = !n.value.trim(); };
-      return el('div', { className: 'pie' }, el('label', { htmlFor: 'nota', textContent: 'Pedir cambios' }), n,
+      return el('div', { className: 'pie' }, el('label', { htmlFor: 'nota', textContent: revisando ? 'Pedir correcciones' : 'Pedir cambios' }), n,
         el('div', { className: 'acciones' }, pedir, boton('secundario', 'Cancelar', () => { pidiendo = undefined; pintar(); })));
+    }
+    if (revisando) return el('div', { className: 'pie' }, el('div', { className: 'acciones' },
+      boton('principal', 'Dar por bueno', () => enviar('aprobar'), 'aprobar'), boton('secundario', 'Pedir correcciones', () => pedirCambios(p)),
+      boton('secundario', 'Reasignar', () => enviar('reasignar'))),
+      el('small', { textContent: 'Los pasos que dependen de este esperan a que lo des por bueno.' }));
+    if (sit === 'permiso') {
+      const n = nota('Por qué no, o qué hacer en su lugar (opcional)');
+      n.rows = 2;
+      n.oninput = () => { borradores[clave] = n.value; };
+      return el('div', { className: 'pie' }, el('label', { htmlFor: 'nota', textContent: 'Si no lo permites' }), n, el('div', { className: 'acciones' },
+        boton('principal', 'Permitir', () => enviar('permitir'), 'permitir'),
+        boton('secundario', 'No permitir', () => { const comentario = n.value; delete borradores[clave]; enviar('denegar', { comentario }); })));
     }
     if (p.decidible) {
       const ayuda = el('small', {});
@@ -369,11 +424,22 @@
         const marcado = valor === (elecciones[clave] ?? 'agente');
         if (marcado) ayuda.textContent = texto;
         quien.append(el('label', { className: 'opcion', title: texto },
-          el('input', { type: 'radio', name: 'quien', id: `quien-${valor}`, value: valor, checked: marcado, onchange: () => { elecciones[clave] = valor; ayuda.textContent = texto; } }),
+          el('input', { type: 'radio', name: 'quien', id: `quien-${valor}`, value: valor, checked: marcado, onchange: () => { elecciones[clave] = valor; ayuda.textContent = texto; mostrar(); } }),
           icono(valor), el('span', { textContent: nombreOpcion })));
       }
-      return el('div', { className: 'pie' }, quien, ayuda, el('div', { className: 'acciones' },
-        boton('principal', 'Aceptar paso', () => enviar('aceptar', { ejecutor: elecciones[clave] ?? 'agente' }), 'aceptar'),
+      const ind = el('textarea', { id: 'indicaciones', rows: 2, placeholder: 'Indicaciones para este paso (opcional)', value: borradores[clave + '/i'] ?? '' });
+      ind.setAttribute('aria-label', 'Indicaciones para este paso (opcional)');
+      ind.oninput = () => { borradores[clave + '/i'] = ind.value; };
+      const rev = el('label', { className: 'opcion', title: 'Si lo desmarcas, Claude da el paso por hecho y sigue con el siguiente' },
+        el('input', { type: 'checkbox', id: 'revisar', checked: prefs.revisar, onchange: e => guardarPrefs({ revisar: e.target.checked }) }), el('span', { textContent: 'Revisar el resultado al terminar' }));
+      const mostrar = () => {
+        const e = elecciones[clave] ?? 'agente';
+        ind.hidden = e === 'humano';
+        rev.hidden = e === 'humano' || e === 'guia';
+      };
+      mostrar();
+      return el('div', { className: 'pie' }, quien, ayuda, ind, rev, el('div', { className: 'acciones' },
+        boton('principal', 'Aceptar paso', () => aceptar(plan, p, elecciones[clave] ?? 'agente'), 'aceptar'),
         boton('secundario', 'Pedir cambios', () => pedirCambios(p)), boton('secundario', 'Omitir', () => enviar('omitir'))));
     }
     if (!['aceptado', 'preparando_guia', 'en_desarrollo'].includes(p.estado)) return null;
@@ -413,7 +479,7 @@
   function pintar() {
     const sx = zona()?.scrollLeft ?? 0, sy = zona()?.scrollTop ?? 0;
     const antes = app.querySelector('.contenido'), sd = antes?.scrollTop ?? 0, pasoAntes = antes?.dataset.id;
-    const act = document.activeElement, idFoco = act?.id, foco = idFoco === 'nota' ? [act.selectionStart, act.selectionEnd] : null;
+    const act = document.activeElement, idFoco = act?.id, foco = act?.tagName === 'TEXTAREA' ? [act.selectionStart, act.selectionEnd] : null;
     app.replaceChildren();
     if (!datos.activo) {
       app.append(el('div', { className: 'vacio' }, el('h1', { textContent: 'Pasos IA no está activado aquí' }),
@@ -429,9 +495,11 @@
       return;
     }
     if (plan.id !== planId) { planId = plan.id; elegido = undefined; menuDe = camino = zoom = ultimaEspera = undefined; antesPorId.clear(); }
-    const espera = plan.pasos.find(p => situacion(p) === 'espera');
-    const nueva = espera && ultimaEspera !== espera.id + espera.revision;
-    if (nueva) { elegido = espera.id; camino = undefined; ultimaEspera = espera.id + espera.revision; }
+    // Lo nuevo que tiene a Claude parado se elige solo, salvo que el usuario esté escribiendo.
+    const espera = plan.pasos.filter(p => PARADOS.includes(situacion(p))).sort((a, b) => PARADOS.indexOf(situacion(a)) - PARADOS.indexOf(situacion(b)))[0];
+    const claveEspera = espera && [espera.id, espera.revision, situacion(espera), espera.ronda, espera.peticion?.archivos].join('/');
+    const nueva = espera && ultimaEspera !== claveEspera && !(foco && act.value);
+    if (nueva) { elegido = espera.id; camino = undefined; ultimaEspera = claveEspera; }
     const pedido = datos.elegir;
     if (pedido) { elegido = pedido; delete datos.elegir; }
     const p = plan.pasos.find(x => x.id === elegido) ?? pendientes(plan.pasos)[0] ?? plan.pasos[0];
@@ -509,7 +577,7 @@
   window.addEventListener('blur', () => cerrarMenu(false));
   window.addEventListener('message', e => {
     datos = e.data;
-    prefs ??= { compacta: false, vertical: false, ancho: 380, ...datos.prefs };
+    prefs ??= { compacta: false, vertical: false, ancho: 380, revisar: true, ...datos.prefs };
     pintar();
   });
   vscode.postMessage({ tipo: 'listo' });

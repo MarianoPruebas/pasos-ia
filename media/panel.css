@@ -57,8 +57,8 @@ button:focus-visible, textarea:focus-visible { outline: 2px solid var(--vscode-f
 .caja.elegida { box-shadow: 0 0 0 2px var(--vscode-focusBorder); }
 .hecho { --c: var(--vscode-charts-green); }
 .en_desarrollo, .aceptado, .preparando_guia, .cambios { --c: var(--vscode-charts-blue); }
-.espera, .tuyo, .sin_abrir, .listo { --c: var(--vscode-charts-yellow); }
-.caja.espera, .caja.tuyo, .caja.sin_abrir { border-color: var(--c); background: color-mix(in srgb, var(--c) 16%, var(--vscode-editorWidget-background)); }
+.espera, .permiso, .revision, .tuyo, .sin_abrir, .listo { --c: var(--vscode-charts-yellow); }
+.caja.espera, .caja.permiso, .caja.revision, .caja.tuyo, .caja.sin_abrir { border-color: var(--c); background: color-mix(in srgb, var(--c) 16%, var(--vscode-editorWidget-background)); }
 .caja.hecho .titulo, .caja.omitido .titulo, .caja.bloqueado .titulo { font-weight: normal; }
 .caja.hecho, .caja.omitido { border-color: transparent transparent transparent var(--c); }
 .caja.bloqueado { border-style: dashed; }
@@ -100,6 +100,10 @@ fieldset { margin: 0; padding: 0; border: 0; }
 legend { padding: 0; font-weight: 600; margin-bottom: 4px; }
 .quienes { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0 10px; }
 .pie .opcion { display: flex; gap: 6px; align-items: center; padding: 3px 0; cursor: pointer; }
+[hidden] { display: none !important; }
+#indicaciones { margin-top: 10px; }
+#revisar { margin: 0; }
+.pie textarea { display: block; min-height: 34px; }
 .opcion input { flex: none; margin: 0; accent-color: var(--vscode-button-background); }
 small { color: var(--vscode-descriptionForeground); font-size: .92em; }
 .choque { padding: 6px 10px; border: 1px solid var(--vscode-charts-yellow); border-radius: 3px; }

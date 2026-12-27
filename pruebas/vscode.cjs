@@ -60,6 +60,40 @@ exports.run = async () => {
     await api.verGuia('a');
     const guia = await vscode.workspace.openTextDocument(vscode.Uri.from({ scheme: 'pasos-guia', path: '/p.md', query: 'a' }));
     assert.match(guia.getText(), /1\. Haz esto[^]*npm test pasa[^]*```ts\nconst a = 1;/);
+    {
+      const errores = [], e0 = vscode.window.showErrorMessage;
+      vscode.window.showErrorMessage = async m => { errores.push(m); };
+      fs.writeFileSync(path.join(raiz, 'rev.ts'), 'const v = 1;\n');
+      // El servidor real entrega el paso, para comprobar que las copias se ven desde la extensión.
+      const p1 = leer('.pasos/plan.json'), copia = JSON.stringify(p1);
+      Object.assign(p1.pasos[0], { estado: 'aceptado', ejecutor: 'agente', revisar: true, archivos: ['rev.ts', 'nuevo2.ts'], guia: undefined });
+      fs.writeFileSync(path.join(raiz, '.pasos/plan.json'), JSON.stringify(p1));
+      const srv = require('node:child_process').spawn('node', [path.join(raiz, '.pasos/bin/servidor.cjs')], { stdio: ['pipe', 'pipe', 'inherit'] });
+      const pedir = (id, name, args) => srv.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: { ...args, _sesion: 'S' } } }) + '\n');
+      pedir(1, 'solicitar_aprobacion', { id: 'a' });
+      for (let i = 0; i < 40 && de('a').estado !== 'en_desarrollo'; i++) await espera(100);
+      fs.writeFileSync(path.join(raiz, 'rev.ts'), 'const v = 2;\n');
+      fs.writeFileSync(path.join(raiz, 'nuevo2.ts'), 'const n = 0;\n');
+      pedir(2, 'completar_paso', { id: 'a', resumen: 'r', resultado: 'pasa' });
+      for (let i = 0; i < 60 && de('a').estado !== 'revision'; i++) await espera(100);
+      assert.deepEqual(de('a').cambios.map(c => c.archivo), ['nuevo2.ts', 'rev.ts']);
+      assert.equal(api.lista()[0][1], 'Espera tu revisión');
+      await api.verCambio('a', 1);
+      await espera(500);
+      const tab = vscode.window.tabGroups.activeTabGroup.activeTab;
+      assert.ok(tab.input instanceof vscode.TabInputTextDiff);
+      const textos = await Promise.all([tab.input.original, tab.input.modified].map(async u => (await vscode.workspace.openTextDocument(u)).getText()));
+      assert.deepEqual(textos, ['const v = 1;\n', 'const v = 2;\n']);
+      await api.verCambios('a');
+      await espera(500);
+      assert.match(vscode.window.tabGroups.activeTabGroup.activeTab.label, /Cambios de/);
+      assert.deepEqual(errores, []);
+      await o('a', 'corregir', { comentario: 'x' });
+      assert.equal(de('a').estado, 'en_desarrollo');
+      srv.kill();
+      vscode.window.showErrorMessage = e0;
+      fs.writeFileSync(path.join(raiz, '.pasos/plan.json'), copia);
+    }
     await o('a', 'terminar', { comentario: 'listo' });
     assert.equal(de('a').resumen, 'listo');
     assert.equal(de('b').decidible, true);

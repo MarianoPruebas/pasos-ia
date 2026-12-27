@@ -1,7 +1,8 @@
 // Hook PreToolUse: una sesión solo edita el proyecto o ejecuta comandos si tiene un paso aprobado.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { CARPETA, enPausa, leerPlan, pasoDeSesion } from './nucleo';
+import { CARPETA, anunciado, enPausa, leerPlan, pasoDeSesion } from './nucleo';
+import { guardarCopia } from './copias';
 
 const RAIZ = path.resolve(__dirname, '..', '..');
 interface Entrada { session_id?: string; tool_name: string; cwd?: string; tool_input?: Record<string, unknown> }
@@ -19,7 +20,18 @@ function motivoDeBloqueo(e: Entrada): string | undefined {
   } else if (typeof t.command === 'string' && /\.pasos\b|settings\.local\.json/i.test(t.command)) {
     return 'Ese comando toca el control de Pasos IA, que solo cambia el usuario.';
   }
-  if (enPausa(RAIZ) || pasoDeSesion(leerPlan(RAIZ), e.session_id)) return undefined;
+  const plan = leerPlan(RAIZ), paso = pasoDeSesion(plan, e.session_id);
+  if (enPausa(RAIZ)) return undefined;
+  if (plan && paso) {
+    if (paso.vigilado && typeof archivo === 'string') {
+      const abs = path.resolve(e.cwd ?? RAIZ, archivo);
+      if (!anunciado(RAIZ, paso, abs)) {
+        return `Pasos IA: "${path.relative(RAIZ, abs).split(path.sep).join('/')}" no está entre los archivos anunciados en el paso "${paso.id}" (${paso.archivos.join(', ') || 'ninguno'}). Si de verdad hace falta, pide permiso al usuario con mcp__pasos__pedir_archivos. No lo modifiques con un comando.`;
+      }
+      guardarCopia(RAIZ, plan.id, paso.id, 'antes', abs);
+    }
+    return undefined;
+  }
   return 'Pasos IA: esta sesión no tiene ningún paso aprobado. Si el usuario te pidió tomar un paso, llama a mcp__pasos__tomar_paso. Si no, investiga con Read, Grep y Glob; llama a mcp__pasos__presentar_plan si no hay un plan vigente y después a mcp__pasos__solicitar_aprobacion. No hagas pasos que el usuario haya delegado en otra sesión o en sí mismo. Si esas herramientas no están disponibles, díselo al usuario y detente.';
 }
 
