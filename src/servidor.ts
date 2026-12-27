@@ -369,7 +369,7 @@ async function atender(m: { id?: unknown; method?: string; params?: any }) {
     case 'initialize':
       return enviar({ id: m.id, result: {
         protocolVersion: m.params?.protocolVersion ?? '2025-06-18',
-        capabilities: { tools: {} }, serverInfo: { name: 'pasos', version: '0.5.0' }, instructions: INSTRUCCIONES,
+        capabilities: { tools: {} }, serverInfo: { name: 'pasos', version: '0.5.1' }, instructions: INSTRUCCIONES,
       } });
     case 'ping': return enviar({ id: m.id, result: {} });
     case 'tools/list': return enviar({ id: m.id, result: { tools: HERRAMIENTAS } });

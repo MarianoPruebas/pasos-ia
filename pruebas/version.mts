@@ -17,6 +17,8 @@ respuesta = () => Response.json(publicada());
 const v = (await buscarVersion('0.5.0'))!;
 assert.deepEqual([v.version, v.url], ['0.6.0', url]);
 assert.equal(await buscarVersion('0.6.0'), undefined);
+respuesta = () => Response.json({ ...publicada(), tag_name: "Release" });
+await assert.rejects(buscarVersion("0.5.0"), /"Release", no es un número/);
 respuesta = () => Response.json(publicada({ digest: null }));
 await assert.rejects(buscarVersion('0.5.0'), /comprobar/);
 respuesta = () => Response.json(publicada({ browser_download_url: 'https://github.com/otro/x/releases/download/a.vsix' }));

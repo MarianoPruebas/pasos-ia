@@ -27,6 +27,7 @@ export async function buscarVersion(actual: string): Promise<Version | undefined
   const d = await (await pedir(`https://api.github.com/repos/${REPO}/releases/latest`, 20_000)).json() as {
     tag_name: string; html_url: string; assets: { name: string; browser_download_url: string; digest?: string | null }[];
   };
+  if (!numeros(d.tag_name)) throw new Error(`la etiqueta publicada, "${d.tag_name}", no es un número de versión como v1.2.3.`);
   if (!esMayor(d.tag_name, actual)) return undefined;
   const a = d.assets.find(x => x.name.endsWith('.vsix'));
   if (!a) throw new Error(`la versión ${d.tag_name} no tiene ningún .vsix adjunto.`);
