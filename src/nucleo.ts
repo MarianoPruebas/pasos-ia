@@ -1,0 +1,168 @@
+// Estado compartido entre la extensión, el hook y los servidores MCP (uno por sesión de Claude).
+// Toda modificación de plan.json se hace dentro de conCerrojo.
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+
+export type Estado = 'pendiente' | 'aceptado' | 'preparando_guia' | 'en_desarrollo' | 'cambios' | 'hecho' | 'omitido';
+/** agente: la sesión que hizo el plan. sesion: otra sesión. humano: el usuario solo. guia: el usuario con código y guía. */
+export type Ejecutor = 'agente' | 'sesion' | 'humano' | 'guia';
+export const EJECUTORES: readonly string[] = ['agente', 'sesion', 'humano', 'guia'];
+
+export interface Fragmento { archivo: string; descripcion: string; codigo: string }
+export interface Guia { texto: string; fragmentos: Fragmento[] }
+export interface Paso {
+  id: string;
+  titulo: string;
+  descripcion: string;
+  archivos: string[];
+  depende_de: string[];
+  /** Por qué espera a cada paso de depende_de. Los planes anteriores a la 0.4 no lo tienen, ni comprobacion. */
+  motivos?: Record<string, string>;
+  comprobacion?: string;
+  estado: Estado;
+  revision: number;
+  esperando: boolean;
+  ejecutor?: Ejecutor;
+  /** Sesión de Claude que lo está desarrollando. */
+  sesion?: string;
+  comentario?: string;
+  resumen?: string;
+  guia?: Guia;
+}
+export interface Plan { id: string; titulo: string; contexto?: string; autor?: string; pasos: Paso[] }
+
+export type Orden = { plan: string; id: string; revision: number } & (
+  | { accion: 'aceptar'; ejecutor: Ejecutor }
+  | { accion: 'cambios'; comentario: string }
+  | { accion: 'omitir' }
+  | { accion: 'reasignar' }
+  | { accion: 'terminar'; comentario: string }
+);
+
+export const CARPETA = '.pasos';
+const ruta = (raiz: string, f: string) => path.join(raiz, CARPETA, f);
+
+function dormir(ms: number) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/** Exclusión entre procesos: crear una carpeta es atómico. */
+export function conCerrojo<T>(raiz: string, f: () => T): T {
+  const c = ruta(raiz, 'cerrojo');
+  const limite = Date.now() + 8000;
+  for (;;) {
+    try { fs.mkdirSync(c); break; } catch (e) {
+      const codigo = (e as NodeJS.ErrnoException).code;
+      if (codigo === 'ENOENT') throw new Error('Pasos IA no está activado en este proyecto.');
+      // En Windows, EPERM aparece un instante mientras otro proceso la borra.
+      if (codigo !== 'EEXIST' && codigo !== 'EPERM') throw e;
+      if (Date.now() > limite) throw new Error('El plan está ocupado. Vuelve a intentarlo.');
+      try {
+        // Lo dejó un proceso que se cerró a medias: las operaciones duran milisegundos.
+        if (Date.now() - fs.statSync(c).mtimeMs > 5000) fs.rmdirSync(c);
+      } catch { /* otro proceso lo liberó */ }
+      dormir(10);
+    }
+  }
+  try { return f(); } finally {
+    try { fs.rmdirSync(c); } catch { /* caduca solo */ }
+  }
+}
+
+export function leerPlan(raiz: string): Plan | undefined {
+  for (let i = 0; ; i++) {
+    try {
+      return JSON.parse(fs.readFileSync(ruta(raiz, 'plan.json'), 'utf8')) as Plan;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      if (i >= 10) throw e;
+      dormir(15);
+    }
+  }
+}
+
+// Escribe y renombra, para que nadie lea un archivo a medias.
+// En Windows el renombrado puede fallar un instante si otro proceso lo está leyendo.
+export function guardarPlan(raiz: string, plan: Plan) {
+  const destino = ruta(raiz, 'plan.json'), tmp = `${destino}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(plan, null, 2));
+  for (let i = 0; ; i++) {
+    try { return fs.renameSync(tmp, destino); } catch (e) {
+      if (i >= 20) throw e;
+      dormir(15);
+    }
+  }
+}
+
+export const rutaPausa = (raiz: string) => ruta(raiz, 'pausa');
+export const enPausa = (raiz: string) => fs.existsSync(rutaPausa(raiz));
+
+export const terminado = (p: Paso) => p.estado === 'hecho' || p.estado === 'omitido';
+export const enMarcha = (p: Paso) => p.estado === 'aceptado' || p.estado === 'preparando_guia' || p.estado === 'en_desarrollo';
+export const esDeHumano = (p: Paso) => p.ejecutor === 'humano' || p.ejecutor === 'guia';
+
+export function bloqueos(plan: Plan, paso: Paso): string[] {
+  return paso.depende_de.filter(id => !plan.pasos.some(p => p.id === id && terminado(p)));
+}
+
+/** Archivos anunciados por los dos pasos, aunque estén escritos de otra forma ("./a.ts", "A.ts", "src\\a.ts"). */
+export function archivosComunes(raiz: string, p: Paso, q: Paso): string[] {
+  const clave = (a: string) => path.resolve(raiz, a.replace(/\\/g, '/')).toLowerCase();
+  const otros = new Set(q.archivos.map(clave));
+  return p.archivos.filter(a => otros.has(clave(a)));
+}
+
+/** El paso aprobado que esta sesión puede desarrollar ahora. */
+export function pasoDeSesion(plan: Plan | undefined, sesion: string | undefined): Paso | undefined {
+  return plan?.pasos.find(p => p.estado === 'en_desarrollo' && !esDeHumano(p) && (!p.sesion || p.sesion === sesion));
+}
+
+/** Devuelve un paso a "pendiente"; al subir la revisión caduca lo que hubiera en pantalla. */
+export function reiniciar(p: Paso) {
+  p.estado = 'pendiente';
+  p.revision++;
+  p.esperando = false;
+  delete p.ejecutor;
+  delete p.sesion;
+  delete p.comentario;
+  delete p.guia;
+}
+
+/** Aplica una orden del usuario. Devuelve false si ya no corresponde a lo que veía en pantalla. */
+export function ordenar(raiz: string, o: Orden): boolean {
+  return conCerrojo(raiz, () => {
+    const plan = leerPlan(raiz);
+    const p = plan?.pasos.find(x => x.id === o.id);
+    if (!plan || !p || plan.id !== o.plan || p.revision !== o.revision) return false;
+    const decidible = p.estado === 'pendiente' && !bloqueos(plan, p).length;
+    switch (o.accion) {
+      case 'aceptar':
+        if (!decidible || !EJECUTORES.includes(o.ejecutor)) return false;
+        p.ejecutor = o.ejecutor;
+        p.estado = o.ejecutor === 'humano' ? 'en_desarrollo' : o.ejecutor === 'guia' ? 'preparando_guia' : 'aceptado';
+        break;
+      case 'cambios':
+        if (!decidible || !o.comentario.trim()) return false;
+        p.estado = 'cambios';
+        p.comentario = o.comentario.trim();
+        break;
+      case 'omitir':
+        if (!decidible) return false;
+        p.estado = 'omitido';
+        break;
+      case 'reasignar':
+        if (!enMarcha(p)) return false;
+        reiniciar(p);
+        break;
+      case 'terminar':
+        if (p.estado !== 'en_desarrollo' || !esDeHumano(p)) return false;
+        p.estado = 'hecho';
+        p.resumen = o.comentario.trim() || 'Lo hizo el usuario.';
+        break;
+      default: return false;
+    }
+    p.esperando = false;
+    guardarPlan(raiz, plan);
+    return true;
+  });
+}

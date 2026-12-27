@@ -1,0 +1,72 @@
+// Se ejecuta dentro de un VS Code aislado: comprueba comandos, archivos, panel y decisiones.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vscode = require('vscode');
+exports.run = async () => {
+  const res = process.env.PASOS_RESULTADO;
+  try {
+    const raiz = vscode.workspace.workspaceFolders[0].uri.fsPath;
+    const ext = vscode.extensions.getExtension('local.pasos-ia');
+    const api = await ext.activate();
+    assert.equal(api.vista().activo, false);
+    const leer = f => JSON.parse(fs.readFileSync(path.join(raiz, f), 'utf8'));
+    const espera = ms => new Promise(r => setTimeout(r, ms));
+    const original = [vscode.window.showInformationMessage, vscode.window.showWarningMessage];
+    vscode.window.showInformationMessage = async (m, o, b) => b;
+    vscode.window.showWarningMessage = async (m, o, b) => b;
+    await vscode.commands.executeCommand('pasos.activar');
+    await vscode.commands.executeCommand('pasos.activar');
+    let aj = leer('.claude/settings.local.json');
+    assert.equal(aj.hooks.PreToolUse.length, 2, 'conserva el hook ajeno y no duplica el nuestro');
+    assert.deepEqual(aj.permissions.allow, ['Bash(ls)', 'mcp__pasos']);
+    assert.ok(leer('.mcp.json').mcpServers.otro && leer('.mcp.json').mcpServers.pasos);
+    assert.equal(api.panelAbierto(), true);
+
+    const p = { id: 'a', titulo: 'A', descripcion: 'x', comprobacion: 'npm test pasa', archivos: [], depende_de: [], estado: 'pendiente', revision: 1, esperando: true };
+    fs.writeFileSync(path.join(raiz, '.pasos/plan.json'), JSON.stringify({ id: 'P', titulo: 'T', pasos: [p, { ...p, id: 'b', depende_de: ['a'], esperando: false }] }));
+    await espera(900);
+    const abiertas = [];
+    Object.defineProperty(vscode.env, 'openExternal', { value: async u => { abiertas.push(u); return true; }, configurable: true });
+    const o = (id, accion, x = {}) => api.mandar({ plan: 'P', id, revision: api.vista().plan.pasos.find(p => p.id === id).revision, accion, ...x });
+    const de = id => api.vista().plan.pasos.find(p => p.id === id);
+    await o('b', 'aceptar', { ejecutor: 'agente' }); // bloqueado
+    assert.equal(de('b').estado, 'pendiente');
+    await o('a', 'aceptar', { ejecutor: 'sesion' });
+    assert.equal(de('a').estado, 'aceptado');
+    await o('a', 'reasignar');
+    await o('a', 'aceptar', { ejecutor: 'guia' });
+    assert.equal(de('a').estado, 'preparando_guia');
+    const plan = leer('.pasos/plan.json');
+    Object.assign(plan.pasos[0], { estado: 'en_desarrollo', guia: { texto: '1. Haz esto', fragmentos: [
+      { archivo: 'nuevo/x.ts', descripcion: 'nuevo', codigo: 'const a = 1;\n' }, { archivo: '.mcp.json', descripcion: 'ya existe', codigo: 'x' }, { archivo: '../fuera.ts', descripcion: 'no', codigo: 'x' }] } });
+    fs.writeFileSync(path.join(raiz, '.pasos/plan.json'), JSON.stringify(plan));
+    assert.deepEqual(de('a').guia.fragmentos.map(f => [f.abrible, f.existe]), [[true, false], [true, true], [false, false]]);
+    await api.abrirFragmento('a', 0);
+    let doc = vscode.window.activeTextEditor.document;
+    assert.equal(doc.isUntitled && doc.getText().replace(/\r/g, ''), 'const a = 1;\n');
+    assert.equal(fs.existsSync(path.join(raiz, 'nuevo')), false, 'no guarda sin permiso');
+    await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+    await api.abrirFragmento('a', 1);
+    assert.match(vscode.window.activeTextEditor.document.getText(), /mcpServers/);
+    await assert.rejects(api.abrirFragmento('a', 2), /fuera del proyecto/);
+    await api.verGuia('a');
+    const guia = await vscode.workspace.openTextDocument(vscode.Uri.from({ scheme: 'pasos-guia', path: '/p.md', query: 'a' }));
+    assert.match(guia.getText(), /1\. Haz esto[^]*npm test pasa[^]*```ts\nconst a = 1;/);
+    await o('a', 'terminar', { comentario: 'listo' });
+    assert.equal(de('a').resumen, 'listo');
+    assert.equal(de('b').decidible, true);
+    fs.writeFileSync(res + '.uri', abiertas.map(u => u.toString(true)).join('\n') || 'no interceptado');
+
+    await vscode.commands.executeCommand('pasos.pausa');
+    assert.equal(api.vista().pausa, true);
+    await vscode.commands.executeCommand('pasos.desactivar');
+    aj = leer('.claude/settings.local.json');
+    assert.equal(aj.hooks.PreToolUse.length, 1);
+    assert.deepEqual(aj.permissions.allow, ['Bash(ls)']);
+    assert.deepEqual(Object.keys(leer('.mcp.json').mcpServers), ['otro']);
+    assert.equal(fs.existsSync(path.join(raiz, '.pasos')), false);
+    [vscode.window.showInformationMessage, vscode.window.showWarningMessage] = original;
+    fs.writeFileSync(res, 'OK');
+  } catch (e) { fs.writeFileSync(res, String(e.stack)); throw e; }
+};

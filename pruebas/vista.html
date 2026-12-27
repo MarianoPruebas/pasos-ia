@@ -1,0 +1,14 @@
+<!DOCTYPE html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Vista del panel</title>
+<style>:root{--vscode-foreground:#ccc;--vscode-descriptionForeground:#9d9d9d;--vscode-editor-background:#1f1f1f;--vscode-editorWidget-background:#202020;--vscode-panel-border:#2b2b2b;--vscode-focusBorder:#0078d4;--vscode-button-background:#0078d4;--vscode-button-foreground:#fff;--vscode-button-hoverBackground:#026ec1;--vscode-button-secondaryBackground:#313131;--vscode-button-secondaryForeground:#ccc;--vscode-input-background:#313131;--vscode-input-foreground:#ccc;--vscode-input-border:#3c3c3c;--vscode-charts-green:#89d185;--vscode-charts-blue:#3794ff;--vscode-charts-yellow:#cca700;--vscode-font-family:"Segoe UI"}</style>
+<link rel="stylesheet" href="../media/panel.css"><body><div id="app"></div>
+<script>
+const P=(id,titulo,estado,depende_de,x={})=>({id,titulo,estado,depende_de,descripcion:'Crear '+titulo.toLowerCase()+' y conectarlo con el resto.',archivos:['src/'+id+'.ts'],comprobacion:'npm test '+id+' pasa y no hay errores de tipos',motivos:Object.fromEntries(depende_de.map(d=>[d,'necesita lo que define '+d])),faltan:[],choca:[],revision:1,esperando:false,...x});
+window.mensajes=[];
+const datos={activo:true,pausa:false,plan:{id:'1',titulo:'Login con Google',pasos:[
+P('modelo','Modelo de usuario','hecho',[],{ejecutor:'agente',resumen:'Tabla y tipos creados.'}),P('config','Configurar credenciales de Google','en_desarrollo',[],{ejecutor:'humano',deHumano:true}),
+P('sesiones','Guardar sesiones','en_desarrollo',['modelo'],{ejecutor:'sesion'}),
+P('ui','Pantalla de login','en_desarrollo',['modelo'],{ejecutor:'guia',deHumano:true,guia:{texto:'1. Crea el archivo.\n2. Ejecuta npm run dev y abre /login.',fragmentos:[{archivo:'src/ui.ts',descripcion:'Archivo nuevo completo',codigo:'export function Login() {\n  return boton("Entrar con Google", () => iniciarSesionConGoogle({ volverA: "/inicio" }));\n}',abrible:true,existe:false}]}}),
+P('api','API de login','pendiente',['modelo'],{esperando:true,decidible:true,choca:['Guardar sesiones']}),
+P('pruebas','Pruebas','pendiente',['api','ui','sesiones','config'],{faltan:['api','ui']})]}};
+window.acquireVsCodeApi=()=>({postMessage(m){mensajes.push(m);if(m.tipo==='listo')setTimeout(()=>postMessage(datos))}});
+</script><script src="../media/panel.js"></script></body></html>
