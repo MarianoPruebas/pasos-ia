@@ -1,6 +1,6 @@
 // Cambios que el usuario hace en el plan desde el diagrama. Solo afectan a pasos sin empezar.
 import { AGENTE } from '#agente/agente';
-import type { Paso, Plan } from './nucleo.ts';
+import type { Paso, Plan, UltimoCambio } from './nucleo.ts';
 import { archivosComunes, bloqueos, conCerrojo, dentro, guardarPlan, leerPlan, terminado } from './nucleo.ts';
 
 export interface Textos { titulo: string; descripcion: string; comprobacion: string; archivos: string[] }
@@ -75,11 +75,73 @@ function retirar(plan: Plan, p: Paso) {
   (plan.retirados ??= []).push(p.id);
 }
 
+const firma = (p: Paso) => JSON.stringify({ ...p, esperando: undefined });
+/** Guarda cómo estaban los pasos que cambian. Se llama con el plan ya cambiado, justo antes de guardarlo. */
+export function recordar(plan: Plan, previos: Paso[], que: string, rehacer = false) {
+  const eran = new Map(previos.map(p => [p.id, firma(p)])), son = new Map(plan.pasos.map(p => [p.id, firma(p)]));
+  plan.ultimoCambio = structuredClone({
+    cuando: Math.max(Date.now(), (plan.ultimoCambio?.cuando ?? 0) + 1), que, ...(rehacer ? { rehacer } : {}), orden: previos.map(p => p.id),
+    antes: previos.filter(p => son.get(p.id) !== eran.get(p.id)), despues: plan.pasos.filter(p => son.get(p.id) !== eran.get(p.id)),
+  });
+}
+
+/** Los pasos como estaban antes del último cambio. Los que ese cambio no tocó siguen como estén ahora. */
+function revertir(plan: Plan, x: UltimoCambio): Paso[] {
+  for (const d of x.despues) {
+    const p = plan.pasos.find(q => q.id === d.id);
+    if (!p || firma(p) !== firma(d)) throw new Error(`"${d.titulo}" ha empezado o ha cambiado después, así que ese cambio ya no se puede ${x.rehacer ? 'rehacer' : 'deshacer'}.`);
+  }
+  const nuevos = new Set(x.despues.map(p => p.id)), vuelven = new Map(x.antes.map(p => [p.id, p]));
+  const pasos = [...plan.pasos.filter(p => !nuevos.has(p.id)), ...structuredClone(x.antes)].sort((a, b) => x.orden.indexOf(a.id) - x.orden.indexOf(b.id));
+  for (const p of pasos) if (vuelven.has(p.id)) {
+    const hoy = plan.pasos.find(q => q.id === p.id);
+    // Una revisión nueva: lo que hubiera en pantalla ya no vale.
+    p.revision = Math.max(p.revision, hoy?.revision ?? 0) + 1;
+    p.esperando = !!hoy?.esperando;
+  }
+  if (!antecesores(pasos)) throw new Error('El orden de los demás pasos ha cambiado después, así que ese cambio ya no se puede deshacer.');
+  return pasos;
+}
+
+/** Qué puede deshacer o rehacer el usuario. "motivo": por qué ya no. */
+export function verUltimoCambio(plan: Plan) {
+  const x = plan.ultimoCambio;
+  if (!x) return undefined;
+  let motivo: string | undefined;
+  try { revertir(plan, x); } catch (e) { motivo = (e as Error).message; }
+  return { cuando: x.cuando, que: x.que, rehacer: !!x.rehacer, motivo };
+}
+
+/** Quien espere la aprobación de un paso que ya no se puede aprobar debe enterarse. */
+export function soltarEsperas(plan: Plan) {
+  for (const p of plan.pasos) if (p.esperando && (p.porCompletar || bloqueos(plan, p).length)) p.esperando = false;
+}
+
+/** Deshace el último cambio del plan. Repetirlo lo rehace. Devuelve un paso afectado. */
+export function deshacerCambio(raiz: string, planId: string, cuando: number): string {
+  return conCerrojo(raiz, () => {
+    const plan = leerPlan(raiz), x = plan?.ultimoCambio;
+    if (!plan || plan.id !== planId || x?.cuando !== cuando) throw new Error('Ese ya no es el último cambio del plan.');
+    const previos = structuredClone(plan.pasos);
+    plan.pasos = revertir(plan, x);
+    const quedan = new Set(plan.pasos.map(p => p.id));
+    const retirados = new Set([...plan.retirados ?? [], ...previos.map(p => p.id)].filter(id => !quedan.has(id)));
+    if (retirados.size) plan.retirados = [...retirados]; else delete plan.retirados;
+    soltarEsperas(plan);
+    (plan.ediciones ??= []).push(`Ha ${x.rehacer ? 'rehecho' : 'deshecho'} su último cambio del plan (${x.que}).`);
+    plan.editado = true;
+    recordar(plan, previos, x.que, !x.rehacer);
+    guardarPlan(raiz, plan);
+    return x.antes[0]?.id ?? plan.pasos[0].id;
+  });
+}
+
 /** Aplica el cambio y lo anota para contárselo al agente. Falla sin tocar nada si el resultado no es válido. */
 export function editar(raiz: string, e: Edicion): { id: string; /** El plan ya había terminado: puede que el agente no esté atento. */ terminado: boolean } {
   return conCerrojo(raiz, () => {
     const plan = leerPlan(raiz);
     if (!plan || plan.id !== e.plan) throw new Error('Este plan ya no es el actual.');
+    const antesDe = structuredClone(plan.pasos);
     const estabaTerminado = plan.pasos.every(terminado);
     const claves = (pasos: Paso[]) => { const a = antecesores(pasos); return new Set(a ? choques(raiz, pasos, a).map(c => `${c.p.id}|${c.q.id}`) : []); };
     const previos = claves(plan.pasos);
@@ -197,10 +259,11 @@ export function editar(raiz: string, e: Edicion): { id: string; /** El plan ya h
       throw new Error(`"${p.titulo}" y "${q.titulo}" podrían hacerse a la vez y los dos tocan ${archivos.join(', ')}. Haz que uno espere al otro o quita el archivo de uno de los dos.`);
     }
     foco.revision++;
-    // Quien espere la aprobación de un paso que ya no se puede aprobar debe enterarse.
-    for (const p of plan.pasos) if (p.esperando && (p.porCompletar || bloqueos(plan, p).length)) p.esperando = false;
+    soltarEsperas(plan);
     (plan.ediciones ??= []).push(nota);
     plan.editado = true;
+    const titulo = antesDe.find(p => p.id === foco.id)?.titulo ?? foco.titulo;
+    recordar(plan, antesDe, `${{ modificar: 'editar', anadir: 'añadir', dividir: 'dividir', unir: 'unir', adelantar: 'adelantar', quitar: 'quitar' }[e.tipo]} «${titulo}»`);
     guardarPlan(raiz, plan);
     return { id: plan.pasos.includes(foco) ? foco.id : plan.pasos[0].id, terminado: estabaTerminado };
   });

@@ -234,7 +234,7 @@ exports.run = async () => {
       await espera(700); // el plan nuevo se abre solo
       await orden('verPlan', viejo);
       const v = api.paraPanel();
-      assert.deepEqual([v.plan.titulo, v.archivado.terminado, v.archivado.hayActual, v.plan.pasos.some(p => p.decidible || p.deshacible)], ['Viejo', false, true, false]);
+      assert.deepEqual([v.plan.titulo, v.archivado.terminado, v.archivado.hayActual, v.plan.pasos.some(p => p.decidible || p.deshacible || p.abreSesion)], ['Viejo', false, true, false]);
       assert.equal(api.vista().plan.titulo, 'Nuevo', 'el plan actual no cambia');
       await api.verCambio('h1', 0);
       await espera(400);
@@ -324,6 +324,83 @@ exports.run = async () => {
       assert.ok(rg.isUntitled && /base de datos/.test(rg.getText()) && rg.fileName.endsWith(AGENTE.reglas));
       assert.equal(fs.existsSync(path.join(raiz, AGENTE.reglas)), false);
       await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+      // Ir a la conversación de un paso. H2 no existe de verdad: se mira qué se pide abrir. Entre tanto, el diagrama sigue a la vista.
+      {
+        await orden('abrir', 'z');
+        await espera(500);
+        assert.deepEqual([de('z').conSesion, de('z').abreSesion], [true, false], 'terminado: solo con el botón');
+        const avisos = [], w1 = vscode.window.showWarningMessage, id = '00000000-0000-4000-8000-000000000001', pedidas = [];
+        vscode.window.showWarningMessage = async m => { avisos.push(m); };
+        await api.verSesion('z', true);
+        assert.deepEqual(avisos, [], 'al pulsar la caja no molesta si no la encuentra');
+        await api.verSesion('z');
+        assert.match(avisos.pop(), /No se encuentra la conversación de "z"/);
+        let alAbrir;
+        const g1 = vscode.extensions.getExtension, x1 = vscode.env.openExternal;
+        if (COPILOT) {
+          const { DatabaseSync } = require('node:sqlite'), d = path.join(process.env.PASOS_DATOS, 'agentSessionData', id);
+          fs.mkdirSync(d, { recursive: true });
+          const db = new DatabaseSync(path.join(d, 'session.db'));
+          db.exec('CREATE TABLE session_metadata (key TEXT, value TEXT, turn_id TEXT)');
+          db.prepare('INSERT INTO session_metadata VALUES (?, ?, NULL)').run('defaultChatProviderData', '{"sdkSessionId":"H2"}');
+          db.close();
+          const con = vscode.commands.executeCommand;
+          Object.defineProperty(vscode.commands, 'executeCommand', { configurable: true, value: async (c, ...x) => {
+            if (c !== 'vscode.open') return con.call(vscode.commands, c, ...x);
+            pedidas.push(x[0].toString()); await alAbrir?.();
+          } });
+        } else {
+          Object.defineProperty(vscode.extensions, 'getExtension', { configurable: true, value: () => ({}) });
+          Object.defineProperty(vscode.env, 'openExternal', { configurable: true, value: async u => { pedidas.push(u.path + '?' + u.query); await alAbrir?.(); return true; } });
+        }
+        await api.verSesion('z');
+        assert.deepEqual(pedidas, [COPILOT ? 'agent-host-session://copilotcli/' + id : '/open?session=H2']);
+        const grupos = () => vscode.window.tabGroups.all.map(g => g.tabs.map(t => t.label + (t.isActive ? '*' : '')).join());
+        const juntos = async () => { await orden('abrir', 'z'); await espera(300); return vscode.window.tabGroups.all.find(g => g.tabs.some(t => t.label === AGENTE.producto)).viewColumn; };
+        if (!COPILOT) {
+          let c;
+          alAbrir = async () => { c = vscode.window.createWebviewPanel('claudeVSCodePanel', 'Conversación', { viewColumn: await juntos() }); };
+          await api.verSesion('z');
+          await espera(500);
+          assert.deepEqual(grupos().sort(), ['Conversación*', AGENTE.producto + '*'], 'la conversación queda al lado');
+          c.dispose();
+          await espera(300);
+        }
+        // Otra pestaña que se ponga delante no es la conversación: no se mueve
+        const col = await juntos();
+        alAbrir = () => vscode.window.showTextDocument(vscode.Uri.file(path.join(raiz, '.mcp.json')), { viewColumn: col });
+        await api.verSesion('z');
+        await espera(300);
+        assert.ok(grupos().some(g => g.includes(AGENTE.producto) && g.includes('.mcp.json*')));
+        await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+        vscode.window.showWarningMessage = w1;
+        Object.defineProperty(vscode.extensions, 'getExtension', { configurable: true, value: g1 });
+        Object.defineProperty(vscode.env, 'openExternal', { configurable: true, value: x1 });
+        const ajuste = v => vscode.workspace.getConfiguration(AGENTE.prefijo).update('abrirSesionAlPulsar', v, vscode.ConfigurationTarget.Global);
+        await usar('H2', 'presentar_plan', { titulo: 'Vivo', contexto: 'c', pasos: [def('w')] });
+        await hace('w');
+        assert.deepEqual([de('w').conSesion, de('w').abreSesion], [true, true]);
+        await ajuste(false);
+        assert.deepEqual([de('w').conSesion, de('w').abreSesion], [true, false]);
+        await ajuste(undefined);
+        await usar('H2', 'completar_paso', { id: 'w', resumen: 'r', resultado: 'pasa' });
+      }
+      { // Reorganizar moviendo cajas: propuesta, evaluación, aviso y aplicación
+        await usar('H2', 'presentar_plan', { titulo: 'Reordenable', contexto: 'c', pasos: [def('r1'), def('r2', ['r1']), def('r3', ['r2'])] });
+        const pl = api.vista().plan.id, x = () => api.vista().plan.nuevoOrden;
+        api.moverPasos(pl, { tipo: 'mover', id: 'r2', tras: 'r3' });
+        assert.deepEqual([x().estado, x().conexiones, de('r2').depende_de], ['pendiente', { r2: ['r3'], r3: ['r1'] }, ['r1']]);
+        assert.equal(api.vista().plan.propuesta, undefined);
+        assert.throws(() => api.moverPasos(pl, { tipo: 'conectar', de: 'r2', a: 'r1' }), /círculo/);
+        await espera(3100);
+        await usar('H2', 'esperar_avances');
+        assert.equal(x().estado, 'evaluando');
+        await usar('H2', 'evaluar_reorganizacion', { propuesta: x().n, veredicto: 'viable', explicacion: 'son independientes' });
+        assert.deepEqual([x().veredicto, x().explicacion], ['viable', 'son independientes']);
+        api.decidirPropuesta(pl, x().n, 'aplicar');
+        assert.deepEqual([x(), api.vista().plan.pasos.map(p => p.id + '<' + p.depende_de)], [undefined, ['r1<', 'r3<r1', 'r2<r3']]);
+        await usar('H2', 'esperar_avances'); // recoge el cambio
+      }
       // Editar el plan
       await usar('H2', 'presentar_plan', { titulo: 'Editable', contexto: 'c', pasos: [def('e1'), def('e2', ['e1'])] });
       await espera(700);
@@ -336,6 +413,12 @@ exports.run = async () => {
       await assert.rejects(edita({ tipo: 'adelantar', id: 'e1', a: 'e2' }), /ya no va justo después/);
       await edita({ tipo: 'anadir', datos: { ...datos, titulo: 'Mío', archivos: ['m.ts'] }, depende_de: ['e2'], antes_de: [] }, 3);
       assert.equal(de('mio').anadido, true);
+      const cambio = () => api.vista().plan.cambioPlan;
+      assert.deepEqual([cambio().que, cambio().rehacer, api.vista().plan.ultimoCambio], ['añadir «Mío»', false, undefined]);
+      api.revertirCambio(api.vista().plan.id, cambio().cuando);
+      assert.deepEqual([de('mio'), cambio().rehacer], [undefined, true]);
+      api.revertirCambio(api.vista().plan.id, cambio().cuando);
+      assert.ok(de('mio'), 'se puede rehacer');
       const wq = vscode.window.showWarningMessage;
       vscode.window.showWarningMessage = async () => undefined;
       await edita({ tipo: 'quitar', id: 'mio' });

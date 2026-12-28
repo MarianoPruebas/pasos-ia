@@ -82,6 +82,25 @@ Si dejas en blanco la comprobación o los archivos de un paso nuevo, Copilot los
 
 Copilot recibe tus cambios en su siguiente llamada a Stepnod, no al instante. Si el plan ya había terminado, pídele "continúa el plan de Stepnod".
 
+**Deshacer cambio**, bajo el diagrama, devuelve el plan a como estaba antes de tu última edición o reorganización. Si te arrepientes, pulsa **Rehacer cambio**. No toca los archivos del proyecto, solo guarda el último cambio y deja de estar disponible si alguno de esos pasos empieza o Copilot lo modifica.
+
+### Reorganizar el plan arrastrando
+
+Mueve los pasos sin empezar en el diagrama y Copilot evalúa si el orden nuevo es viable antes de que lo apliques:
+
+- **Suelta una caja sobre otra** para que vaya después de ella. Lo que iba detrás de la caja movida pasa a esperar a lo que ella esperaba.
+- **Suéltala sobre una flecha** para ponerla entre esos dos pasos.
+- **Tira del círculo del borde** de una caja hasta otra para que la segunda espere a la primera.
+- **Pulsa una flecha** para quitar esa conexión.
+- Con el teclado: **▾**, **Mover a otro sitio...**. `Escape` anula un arrastre.
+
+El plan no cambia todavía: las conexiones nuevas se ven con línea discontinua. Stepnod rechaza al momento lo imposible, como dos pasos que se esperan entre sí, y te avisa si dos pasos simultáneos tocarían los mismos archivos. Después la sesión que lleva el plan lee el código y responde **Viable**, **Viable con cambios** (con los ajustes que propone) o **No recomendable**. Tú decides si lo aplicas, con o sin ajustes, o lo descartas.
+
+- Si mueves varios pasos seguidos, se evalúan juntos.
+- Si Copilot está desarrollando un paso, lo evalúa al acabarlo. Si ya no está atendiendo, el diagrama te ofrece abrirlo. También puedes aplicar el orden sin evaluar.
+- La evaluación es la opinión de Copilot y consume uso de tu cuenta.
+- Si uno de los pasos movidos cambia o empieza entretanto, la propuesta caduca y hay que repetirla.
+
 ### Si Copilot ya no está atendiendo
 
 Stepnod no puede despertar una conversación que ya ha respondido. Si decides algo cuando Copilot ha terminado, por ejemplo al deshacer un paso y volver a aceptarlo, la caja muestra **Falta que Copilot continúe**. Escribe "continúa el plan de Stepnod" en esa conversación, o pulsa **Abrir Copilot** para seguir en una nueva.
@@ -127,6 +146,14 @@ Ejecuta **Stepnod para Copilot: Reglas de este proyecto** y escribe una regla po
 - Arrastra el borde del panel de detalle para cambiar su ancho.
 
 El color indica de quién es el turno: amarillo, tuyo; azul, de Copilot; verde, terminado; gris, bloqueado u omitido.
+
+### Ir a la sesión de un paso
+
+Al pulsar la caja de un paso que está haciendo Copilot, o que ha entregado y espera tu revisión, se abre también su conversación junto al diagrama. Si ya estaba abierta, va a ella.
+
+- **En los pasos terminados** se abre con el botón **Ver la sesión** del detalle. En los que no han empezado o haces tú no hay sesión que abrir.
+- **Cómo la encuentra:** VS Code y Copilot dan identificadores distintos a la misma conversación. Stepnod lee esa relación en la carpeta de datos de VS Code, solo en tu equipo y sin leer los mensajes. Si una versión futura de VS Code la guarda de otra forma, te dirá que no encuentra la conversación.
+- **Para que no se abra sola**, desactiva `stepnodCopilot.abrirSesionAlPulsar` en los ajustes de VS Code. El botón sigue funcionando.
 
 ### Volver a abrir el diagrama
 

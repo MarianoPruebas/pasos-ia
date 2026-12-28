@@ -132,3 +132,29 @@ pre code { overflow-wrap: normal; }
 #comando, #comando-otra { font-family: var(--vscode-editor-font-family, monospace); }
 summary { cursor: pointer; color: var(--vscode-descriptionForeground); }
 details { margin: 6px 0; }
+/* Reorganizar el plan */
+.movible > .cuerpo { cursor: grab; }
+.caja.movida { border-style: dashed; border-color: var(--vscode-focusBorder); border-left-color: var(--c); }
+.linea.nueva { stroke: var(--vscode-focusBorder); stroke-width: 2; stroke-dasharray: 6 4; }
+.toque { fill: none; stroke: transparent; stroke-width: 18; pointer-events: stroke; cursor: pointer; }
+.toque:hover, .toque.destino { stroke: color-mix(in srgb, var(--vscode-focusBorder) 30%, transparent); }
+.caja.destino { box-shadow: 0 0 0 3px var(--vscode-focusBorder); }
+.asa { position: absolute; top: 50%; right: -8px; width: 14px; height: 14px; margin-top: -7px; border: 2px solid var(--vscode-focusBorder); border-radius: 50%; background: var(--vscode-editor-background); cursor: crosshair; opacity: 0; touch-action: none; }
+.asa.abajo { top: auto; right: auto; bottom: -8px; left: 50%; margin: 0 0 0 -7px; }
+.asa::after { content: ''; position: absolute; inset: -6px; }
+.caja:hover > .asa { opacity: 1; }
+[data-arrastre=caja], [data-arrastre=caja] * { cursor: grabbing !important; }
+[data-arrastre=conexion], [data-arrastre=conexion] * { cursor: crosshair !important; }
+.fantasma { position: fixed; z-index: 20; display: grid; max-width: 220px; padding: 6px 10px; border: 1px dashed var(--vscode-descriptionForeground); border-radius: 5px; pointer-events: none; background: var(--vscode-editorWidget-background); }
+.fantasma span { font-size: .92em; color: var(--vscode-descriptionForeground); }
+.fantasma.vale { border: 1px solid var(--vscode-focusBorder); }
+.fantasma.vale span { color: var(--vscode-foreground); }
+.hilo { position: fixed; inset: 0; z-index: 19; width: 100%; height: 100%; pointer-events: none; }
+.hilo path { fill: none; stroke: var(--vscode-focusBorder); stroke-width: 2; stroke-dasharray: 6 4; }
+.orden-bien { --c: var(--vscode-charts-green) !important; } .orden-medio { --c: var(--vscode-charts-yellow) !important; }
+.orden-mal { --c: var(--vscode-charts-red) !important; } .orden-curso { --c: var(--vscode-charts-blue) !important; }
+.turno.orden { color: var(--vscode-foreground); background: color-mix(in srgb, var(--c) 12%, var(--vscode-editor-background)); }
+.turno.orden .icono { color: var(--c); }
+.ajuste { margin: 8px 0; }
+@media (prefers-reduced-motion: no-preference) { .orden-curso > .marca { animation: girar 2.4s linear infinite; } }
+.controles button:disabled { opacity: .5; cursor: default; background: none; }

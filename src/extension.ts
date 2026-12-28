@@ -3,15 +3,16 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { Orden, Paso, Plan, REGLAS, anotarPrueba, archivosComunes, limpiarComando, atendido, sinRecoger, bloqueos, conCerrojo, dentro, enMarcha, enPausa, esDeHumano, guardarPlan, reiniciar, seApoyanEn, leerPlan, ordenar, rutaPausa, terminado } from './nucleo';
+import { Orden, Paso, Plan, REGLAS, anotarPrueba, archivosComunes, limpiarComando, atendido, sinRecoger, bloqueos, conCerrojo, dentro, enMarcha, enPausa, esDeHumano, guardarPlan, reiniciar, seApoyanEn, sesionDelPaso, leerPlan, ordenar, rutaPausa, terminado } from './nucleo';
 import { deshacerArchivos, leerCopia, prepararDeshacer, recuperarArchivos, sePuedeDeshacer, sePuedeRecuperar } from './copias';
 import { Archivado, borrarArchivado, leerArchivado, leerHistorial, retomar } from './historial';
 import { hacerCommit, hayGit, prepararCommit } from './commit';
 import { ejecutar } from './comprobar';
 import { exportar } from './exportar';
-import { Edicion, editar } from './edicion';
+import { Edicion, deshacerCambio, editar, verUltimoCambio } from './edicion';
+import { Gesto, proponer, resolverPropuesta, verPropuesta } from './propuesta';
 import { AGENTE } from '#agente/agente';
-import { abrirConversacion } from '#agente/abrir';
+import { abrirConversacion, abrirSesionExistente, esConversacion } from '#agente/abrir';
 import { DETALLE_ACTIVAR, actualizar, conectar, desconectar, incompatible } from '#agente/conexion';
 import { estaActivo } from './archivos';
 import { Version, buscarVersion, descargar } from './version';
@@ -66,7 +67,7 @@ const CONTINUAR = `Continúa el plan actual de ${AGENTE.marca}: llama a la herra
 interface Aviso { clave: string; texto: string; paso?: string; /** El agente está parado o te toca a ti. */ importante: boolean; /** Ofrece abrir el agente. */ continuar?: boolean }
 
 /** Todo lo que merece un aviso en el estado actual del plan. La clave cambia cuando el motivo es nuevo. */
-function avisosDe(plan: Plan & { pasos: (Paso & { decidible: boolean; deHumano: boolean; sinAtender: boolean })[] }): Aviso[] {
+function avisosDe(plan: Plan & { nuevoOrden?: ReturnType<typeof verPropuesta>; pasos: (Paso & { decidible: boolean; deHumano: boolean; sinAtender: boolean })[] }): Aviso[] {
   const lista: Aviso[] = [];
   let parado: Paso | undefined;
   for (const p of plan.pasos) {
@@ -78,6 +79,8 @@ function avisosDe(plan: Plan & { pasos: (Paso & { decidible: boolean; deHumano: 
     if (p.estado === 'en_desarrollo' && p.guia) poner('guia', 'Tu guía está lista');
     if (p.estado === 'hecho' && !p.revisar && (!p.deHumano || p.prueba)) poner('hecho', p.prueba?.estado === 'bien' ? 'Paso terminado y comprobado' : 'Paso terminado', false);
   }
+  const x = plan.nuevoOrden;
+  if (x?.estado === 'evaluada' && !x.caducada) lista.push({ clave: `propuesta/${x.n}`, texto: `${AGENTE.nombre} ha evaluado tu reorganización: ${{ viable: 'viable', con_cambios: 'viable con cambios', no_recomendable: 'no recomendable' }[x.veredicto!]}`, paso: Object.keys(x.conexiones)[0], importante: true });
   // Con abrir el agente una vez basta para todos.
   if (parado) lista.push({ clave: `${parado.id}/${parado.revision}/parado/${parado.ronda}`, texto: `${AGENTE.nombre} ya no está atendiendo el plan y falta que continúe: ${parado.titulo}`, paso: parado.id, importante: true, continuar: true });
   if (plan.pasos.every(terminado)) lista.push({ clave: `fin/${plan.pasos.map(p => p.revision)}`, texto: `Plan terminado: ${plan.titulo}`, importante: false });
@@ -130,12 +133,14 @@ export function activate(ctx: vscode.ExtensionContext) {
 
   /** Un plan del historial se muestra igual, pero en él no se decide nada. */
   function mostrar(r: string, plan: Plan, archivado = false) {
-    const parados = archivado ? new Set<string>() : sinAtender(r, plan);
-    return { ...plan, pasos: plan.pasos.map(p => {
+    const parados = archivado ? new Set<string>() : sinAtender(r, plan), alPulsar = !archivado && ajustes().get<boolean>('abrirSesionAlPulsar', true);
+    return { ...plan, ultimoCambio: undefined, cambioPlan: archivado ? undefined : verUltimoCambio(plan), propuesta: undefined, nuevoOrden: archivado ? undefined : verPropuesta(r, plan), pasos: plan.pasos.map(p => {
         const faltan = bloqueos(plan, p);
+        const suya = sesionDelPaso(plan, p), enTerminal = !!suya && !!plan.terminales?.includes(suya.sesion);
         const decidible = !archivado && p.estado === 'pendiente' && !faltan.length;
         return {
           ...p, sinAtender: parados.has(p.id), faltan, decidible, editable: !archivado && p.estado === 'pendiente', deHumano: esDeHumano(p),
+          conSesion: !!suya, enTerminal, abreSesion: alPulsar && !!suya?.viva && !enTerminal,
           abribles: p.archivos.map(a => esArchivo(dentro(r, a))),
           // Dos trabajos a la vez sobre el mismo archivo se pisarían.
           choca: decidible ? plan.pasos.filter(o => o !== p && enMarcha(o) && archivosComunes(r, p, o).length).map(o => o.titulo) : [],
@@ -256,6 +261,33 @@ export function activate(ctx: vscode.ExtensionContext) {
     }
   }
 
+  /** Va a la conversación en la que se hace o se hizo el paso. "sola": al pulsar la caja, sin que el usuario lo pida expresamente. */
+  async function verSesion(id: string, sola = false) {
+    const { plan, paso } = pasoActual(id, viendo), suya = sesionDelPaso(plan, paso);
+    if (!suya) { if (sola) return; throw new Error('ese paso no tiene una conversación que abrir.'); }
+    const abierta = await sinTaparDiagrama(() => abrirSesionExistente(suya.sesion, ctx.globalStorageUri.fsPath));
+    const texto = `No se encuentra la conversación de "${paso.titulo}". Puede que la hayas borrado o que no se abriera en este VS Code.`;
+    if (!abierta) { if (sola) vscode.window.setStatusBarMessage(`${AGENTE.marca}: ${texto}`, 6000); else void vscode.window.showWarningMessage(texto); }
+  }
+  /** Si la conversación se abre encima del diagrama, la pasa al grupo de al lado. */
+  let ultima = 0;
+  async function sinTaparDiagrama(abrirla: () => Promise<boolean>) {
+    const esta = ++ultima;
+    const columna = panel?.visible ? panel.viewColumn : undefined;
+    if (!await abrirla()) return false;
+    // La pestaña puede tardar un momento en aparecer.
+    for (let i = 0; columna && panel && esta === ultima && i < 30; i++) {
+      const grupo = vscode.window.tabGroups.activeTabGroup;
+      if (!panel.visible) {
+        if (grupo.viewColumn === columna && esConversacion(grupo.activeTab)) await vscode.commands.executeCommand(`workbench.action.moveEditorTo${columna === 1 ? 'Right' : 'Left'}Group`);
+        break;
+      }
+      if (grupo.viewColumn !== columna) break; // se ha abierto en otro grupo
+      await new Promise(ok => setTimeout(ok, 100));
+    }
+    return true;
+  }
+
   function fragmento(id: string, i: number) {
     const { r, paso } = pasoActual(id, viendo);
     const f = paso.guia?.fragmentos[i];
@@ -352,7 +384,7 @@ export function activate(ctx: vscode.ExtensionContext) {
     if (!r) return;
     if (e.tipo === 'quitar') {
       const { paso } = pasoActual(e.id);
-      if (await vscode.window.showWarningMessage(`¿Quitar "${paso.titulo}" del plan?`, { modal: true, detail: 'Lo que iba después esperará a los pasos que iban antes. No se puede deshacer.' }, 'Quitar') !== 'Quitar') return;
+      if (await vscode.window.showWarningMessage(`¿Quitar "${paso.titulo}" del plan?`, { modal: true, detail: 'Lo que iba después esperará a los pasos que iban antes. Podrás recuperarlo con «Deshacer cambio» mientras no hagas otro cambio en el plan.' }, 'Quitar') !== 'Quitar') return;
     }
     let hecho: ReturnType<typeof editar>;
     try { hecho = editar(r, e); } catch (x) {
@@ -368,6 +400,24 @@ export function activate(ctx: vscode.ExtensionContext) {
     if (await vscode.window.showInformationMessage(`El plan ya había terminado, así que puede que ${AGENTE.nombre} no vea el paso nuevo. Pídele "continúa el plan de ${AGENTE.marca}" en su conversación o abre otra.`, continuar) === continuar) {
       await abrirAgente(CONTINUAR, 'para que continúe el plan');
     }
+  }
+
+  /** Mueve pasos o conexiones en el diagrama. El plan no cambia hasta que el usuario lo aplica. */
+  function moverPasos(plan: string, g: Gesto) {
+    const r = raiz();
+    if (!r) return;
+    try { proponer(r, plan, g); } finally { refrescar(true); }
+  }
+  /** Deshace la última edición del plan, o la rehace. No toca los archivos del proyecto. */
+  function revertirCambio(plan: string, cuando: number) {
+    const r = raiz();
+    if (!r) return;
+    try { elegir = deshacerCambio(r, plan, cuando); } finally { refrescar(true); }
+  }
+  function decidirPropuesta(plan: string, n: number, accion: 'aplicar' | 'ajustada' | 'descartar') {
+    const r = raiz();
+    if (!r) return;
+    try { resolverPropuesta(r, plan, n, accion); } finally { refrescar(true); }
   }
 
   // Una de las dos versiones de un archivo que cambió en un paso. "ronda" evita que VS Code reutilice la anterior.
@@ -480,8 +530,12 @@ export function activate(ctx: vscode.ExtensionContext) {
       if (m.tipo === 'activar') void vscode.commands.executeCommand(`${AGENTE.prefijo}.activar`);
       if (m.tipo === 'orden') void intentar(() => mandar(m.orden));
       if (m.tipo === 'editar') void intentar(() => editarPlan(m.edicion, m.n));
+      if (m.tipo === 'mover') void intentar(() => moverPasos(m.plan, m.gesto));
+      if (m.tipo === 'revertirCambio') void intentar(() => revertirCambio(m.plan, m.cuando));
+      if (m.tipo === 'propuesta') void intentar(() => decidirPropuesta(m.plan, m.n, m.accion));
       if (m.tipo === 'continuar') void intentar(() => abrirAgente(CONTINUAR, 'para que continúe el plan'));
       if (m.tipo === 'abrirSesion') void intentar(() => abrirSesion(m.id));
+      if (m.tipo === 'verSesion') void intentar(() => verSesion(m.id, m.sola === true));
       if (m.tipo === 'verGuia') void intentar(() => verGuia(m.id));
       if (m.tipo === 'copiar') void intentar(() => copiar(m.id, m.i));
       if (m.tipo === 'abrirArchivoPaso') void intentar(() => abrirArchivoPaso(m.id, m.i));
@@ -707,5 +761,5 @@ export function activate(ctx: vscode.ExtensionContext) {
   const reloj = setInterval(refrescar, 500);
   ctx.subscriptions.push({ dispose: () => { clearInterval(reloj); probando?.parar(); salida?.dispose(); } });
 
-  return { agente: AGENTE, planes: () => planesLista().map(a => [a.plan.id, a.plan.titulo]), paraPanel: () => paraPanel(vista()), vista, mandar, commitPaso, pararPrueba: () => probando?.parar(), editarPlan, abrirSesion, abrirFragmento, abrirArchivoPaso, verCambio, verCambios, deshacer, recuperar, verGuia, buscarSiToca, lista: () => pasosLista().map(p => [p.titulo, resumir(p, p.faltan.length > 0)[1]]), panelAbierto: () => !!panel };
+  return { agente: AGENTE, planes: () => planesLista().map(a => [a.plan.id, a.plan.titulo]), paraPanel: () => paraPanel(vista()), vista, mandar, commitPaso, pararPrueba: () => probando?.parar(), editarPlan, moverPasos, decidirPropuesta, revertirCambio, abrirSesion, verSesion, abrirFragmento, abrirArchivoPaso, verCambio, verCambios, deshacer, recuperar, verGuia, buscarSiToca, lista: () => pasosLista().map(p => [p.titulo, resumir(p, p.faltan.length > 0)[1]]), panelAbierto: () => !!panel };
 }

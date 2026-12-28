@@ -6,8 +6,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as readline from 'node:readline';
 import { AGENTE } from '#agente/agente';
-import { anotarPrueba, anunciado, atendido, guardarPlan, ordenar, leerPlan, reiniciar, sinRecoger } from '../src/nucleo.ts';
-import { editar } from '../src/edicion.ts';
+import { anotarPrueba, anunciado, atendido, guardarPlan, ordenar, leerPlan, reiniciar, sesionDelPaso, sinRecoger } from '../src/nucleo.ts';
+import { deshacerCambio, editar, verUltimoCambio } from '../src/edicion.ts';
+import { proponer, resolverPropuesta, verPropuesta } from '../src/propuesta.ts';
 
 const dist = path.join(import.meta.dirname, '..', 'salida', AGENTE.paquete, 'dist');
 const COPILOT = AGENTE.nombre === 'Copilot';
@@ -75,7 +76,7 @@ try {
   const inicio = JSON.parse((await hookCrudo(JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'A', cwd: raiz }))).s);
   assert.match(inicio.additionalContext, /llama a presentar_plan/);
   }
-  assert.equal((await A.rpc('tools/list')).result.tools.length, 10);
+  assert.equal((await A.rpc('tools/list')).result.tools.length, 11);
 
   if (COPILOT) { // Los modelos que editan con parches no dan "path"
   const parche = (...l: string[]) => hook('A', 'Edit', ['*** Begin Patch', ...l, '+x', '*** End Patch'].join('\n') as any);
@@ -521,6 +522,179 @@ try {
   assert.deepEqual([paso('m1').comando, paso('m1').manual, paso('dos').comando, paso('dos').manual], [undefined, undefined, 'a', [{ texto: 'v' }]]);
   ed({ tipo: 'unir', id: 'dos', con: 'm2', datos: tx('Junto') });
   assert.equal(paso('dos').comando, 'a && b');
+  // La conversación de cada paso
+  {
+    const S = sesion('de-paso'), leer = () => leerPlan(raiz)!, suya = (id: string) => sesionDelPaso(leer(), leer().pasos.find(p => p.id === id)!);
+    const antes = process.env.CLAUDE_CODE_ENTRYPOINT;
+    process.env.CLAUDE_CODE_ENTRYPOINT = 'cli';
+    try {
+      assert.equal((await S.usar('presentar_plan', { titulo: 'sesiones', contexto: 'c', pasos: [def('s1'), def('s2'), def('s3')] })).e, false);
+      assert.equal(suya('s1'), undefined, 'sin empezar');
+      orden('s1', 'aceptar', { ejecutor: 'agente', revisar: true, comando: '' });
+      await S.usar('solicitar_aprobacion', { id: 's1' });
+      assert.deepEqual(suya('s1'), { sesion: 'de-paso', viva: true });
+      assert.deepEqual(leer().terminales, AGENTE.nombre === 'Claude' ? ['de-paso'] : undefined, 'solo el hook de Claude distingue la terminal');
+      process.env.CLAUDE_CODE_ENTRYPOINT = 'claude-vscode';
+      const r = S.usar('completar_paso', { id: 's1', resumen: 'r', resultado: 'ok' });
+      await espera(1200);
+      assert.deepEqual([paso('s1').estado, suya('s1')], ['revision', { sesion: 'de-paso', viva: true }]);
+      orden('s1', 'aprobar');
+      await r;
+      assert.deepEqual(suya('s1'), { sesion: 'de-paso', viva: false });
+      await S.usar('continuar_plan');
+      assert.equal(leer().terminales, undefined, 'la misma conversación, ahora en VS Code');
+      orden('s2', 'aceptar', { ejecutor: 'humano' });
+      assert.equal(suya('s2'), undefined, 'lo hace el usuario');
+      orden('s3', 'aceptar', { ejecutor: 'guia' });
+      assert.deepEqual(suya('s3'), { sesion: 'de-paso', viva: true }, 'escribe la guía quien hizo el plan');
+    } finally { if (antes === undefined) delete process.env.CLAUDE_CODE_ENTRYPOINT; else process.env.CLAUDE_CODE_ENTRYPOINT = antes; }
+  }
+  { // Reorganizar el plan moviendo cajas
+    const M = sesion('M'), Z = sesion('Z');
+    const mueve = (g: object) => proponer(raiz, plan().id, g as any), ver = () => verPropuesta(raiz, plan())!;
+    const decide = (accion: string) => resolverPropuesta(raiz, plan().id, plan().propuesta!.n, accion as any);
+    const orden4 = { titulo: 'orden', contexto: 'c', pasos: [def('a', [], ['a.ts']), def('b', ['a'], ['b.ts']), def('c', ['b'], ['c.ts']), def('d', ['c'], ['b.ts'])] };
+    const propuesta = () => Object.entries(ver().conexiones).map(([k, v]) => `${k}<${v}`).join(' ');
+    for (const p of plan().pasos) if (p.estado === 'en_desarrollo' || p.estado === 'preparando_guia') orden(p.id, 'reasignar');
+    assert.equal((await M.usar('presentar_plan', orden4)).e, false);
+    const real = forma();
+    // Sobre otra caja: b sale de su sitio, c pasa a esperar a "a" y b espera a c
+    mueve({ tipo: 'mover', id: 'b', tras: 'c' });
+    assert.equal(propuesta(), 'b<c c<a');
+    assert.equal(forma(), real, 'el plan no cambia');
+    assert.match(ver().avisos[0], /b\.ts/, 'b y d irían a la vez y comparten archivo');
+    // Los movimientos se suman; volver a dejarlo igual retira la propuesta
+    mueve({ tipo: 'mover', id: 'b', tras: 'a', antes_de: 'c' });
+    assert.equal(plan().propuesta, undefined);
+    // Lo imposible no se propone
+    assert.throws(() => mueve({ tipo: 'conectar', de: 'd', a: 'a' }), /círculo/);
+    assert.throws(() => mueve({ tipo: 'conectar', de: 'a', a: 'a' }), /sí mismo/);
+    assert.throws(() => mueve({ tipo: 'mover', id: 'b', tras: 'a' }), /ya va después/);
+    assert.throws(() => mueve({ tipo: 'mover', id: 'a', tras: 'b', antes_de: 'd' }), /ya no existe/);
+    assert.equal(plan().propuesta, undefined);
+    mueve({ tipo: 'conectar', de: 'a', a: 'd' });
+    assert.equal(propuesta(), 'd<c,a');
+    mueve({ tipo: 'desconectar', de: 'a', a: 'd' });
+    assert.equal(plan().propuesta, undefined);
+
+    // El agente espera una aprobación: lo deja, evalúa y vuelve
+    const pide = M.usar('solicitar_aprobacion', { id: 'a' });
+    await espera(500);
+    mueve({ tipo: 'mover', id: 'b', tras: 'c' });
+    assert.equal(ver().atendida, true);
+    const encargo = (await pide).t;
+    assert.match(encargo, /^Antes de seguir esperando[^]*REORGANIZACIÓN PROPUESTA[^]*"b" espera ahora a: "a" \(usa a\)\. Esperaría a: "c"[^]*mismos archivos: "b" y "d"/);
+    assert.deepEqual([ver().estado, paso('a').esperando], ['evaluando', true]);
+    const n = plan().propuesta!.n, evalua = (x: object, s = M) => s.usar('evaluar_reorganizacion', { propuesta: n, veredicto: 'viable', explicacion: 'e', ...x });
+    assert.match((await evalua({}, Z)).t, /sesión que lleva el plan/);
+    assert.match((await evalua({})).t, /mismos archivos/, 'no da por viable lo que choca');
+    assert.match((await evalua({ veredicto: 'con_cambios' })).t, /ajustes/);
+    assert.match((await evalua({ veredicto: 'con_cambios', ajustes: [{ id: 'd', descripcion: 'x' }] })).t, /Corrige los ajustes/);
+    assert.match((await evalua({ veredicto: 'con_cambios', ajustes: [{ id: 'd', depende_de: [{ id: 'nada', motivo: 'm' }] }] })).t, /no existe/);
+    assert.match((await evalua({ veredicto: 'con_cambios', ajustes: [{ id: 'd', depende_de: [{ id: 'd', motivo: 'm' }] }] })).t, /círculo/);
+    assert.equal(ver().estado, 'evaluando');
+    const bien = await evalua({ veredicto: 'con_cambios', explicacion: 'd usa b', ajustes: [{ id: 'd', depende_de: [{ id: 'b', motivo: 'usa lo de b' }], descripcion: 'nueva d' }] });
+    assert.equal(bien.e, false, bien.t);
+    assert.doesNotMatch(bien.t, /REORGANIZACIÓN PROPUESTA/);
+    assert.deepEqual([ver().veredicto, ver().ajustes[0].esperaA, forma()], ['con_cambios', [{ titulo: 'b', motivo: 'usa lo de b' }], real]);
+    // Se aplica con los ajustes, y el agente se entera
+    decide('ajustada');
+    assert.equal(forma(), 'a< c<a b<c d<b');
+    assert.deepEqual([paso('d').descripcion, paso('d').motivos, paso('b').revision, plan().propuesta], ['nueva d', { b: 'usa lo de b' }, 2, undefined]);
+    assert.match((await M.usar('revisar_paso', { id: 'a', titulo: 'x' })).t, /PLAN EDITADO[^]*ajustes que propusiste/);
+
+    // Si se aplica o se mueve algo más mientras evalúa, la evaluación vieja no vale
+    mueve({ tipo: 'mover', id: 'd', tras: 'a' });
+    await espera(3100);
+    assert.match((await M.usar('esperar_avances')).t, /REORGANIZACIÓN PROPUESTA/);
+    const vieja = plan().propuesta!.n;
+    mueve({ tipo: 'conectar', de: 'c', a: 'd' });
+    assert.match((await M.usar('evaluar_reorganizacion', { propuesta: vieja, veredicto: 'viable', explicacion: 'e' })).t, /ya no hace falta/);
+    assert.equal(ver().estado, 'pendiente');
+    // Aplicar sin evaluar aunque compartan archivos: decide el usuario, y después el agente puede seguir ajustando esos pasos
+    decide('aplicar');
+    assert.equal(paso('d').depende_de.join(), 'a,c');
+    await M.usar('esperar_avances');
+    assert.equal((await M.usar('revisar_paso', { id: 'd', archivos: ['b.ts', 'e.ts'] })).e, false);
+    // Caduca si uno de sus pasos cambia o empieza
+    mueve({ tipo: 'desconectar', de: 'c', a: 'd' });
+    orden('a', 'aceptar', { ejecutor: 'humano' });
+    assert.equal(ver().caducada, undefined, 'empezar otro paso no la estropea');
+    orden('a', 'terminar', { comentario: '' });
+    orden('d', 'aceptar', { ejecutor: 'humano' });
+    assert.equal(paso('d').estado, 'pendiente', 'sigue esperando a c hasta que se aplique');
+    ed({ tipo: 'modificar', id: 'd', datos: tx('otra'), depende_de: ['a', 'c'] });
+    assert.match(ver().caducada!, /ya no encaja/);
+    assert.throws(() => decide('aplicar'), /ya no encaja/);
+    assert.throws(() => mueve({ tipo: 'mover', id: 'a', tras: 'c' }), /ya no/);
+    decide('descartar');
+    assert.throws(() => mueve({ tipo: 'mover', id: 'a', tras: 'c' }), /ya no se puede mover/);
+    // Otra conversación que continúa el plan recibe la propuesta pendiente
+    mueve({ tipo: 'mover', id: 'd', tras: 'b' });
+    await espera(3100);
+    assert.match((await Z.usar('continuar_plan')).t, /REORGANIZACIÓN PROPUESTA/);
+    assert.equal((await Z.usar('evaluar_reorganizacion', { propuesta: plan().propuesta!.n, veredicto: 'no_recomendable', explicacion: 'mal' })).e, false);
+    assert.equal(ver().veredicto, 'no_recomendable');
+    decide('descartar');
+  }
+  { // Deshacer y rehacer el último cambio del plan
+    const U = sesion('U'), deshaz = () => deshacerCambio(raiz, plan().id, plan().ultimoCambio!.cuando), ver = () => verUltimoCambio(plan());
+    // Lo que el usuario ve de cada paso, sin revisiones ni avisos
+    const foto = () => JSON.stringify(plan().pasos.map(({ revision, esperando, ...p }) => p));
+    for (const p of plan().pasos) if (p.estado === 'en_desarrollo') orden(p.id, 'reasignar');
+    assert.equal((await U.usar('presentar_plan', { titulo: 'deshacer', contexto: 'c', pasos: [def('a', [], ['a.ts']), { ...def('b', ['a'], ['b.ts']), comando: 'x' }, def('c', ['b'], ['c.ts'])] })).e, false);
+    assert.equal(ver(), undefined);
+    ed({ tipo: 'anadir', datos: tx('Mío'), depende_de: ['c'], antes_de: [] });
+    // Cada tipo de cambio se deshace y se rehace sin perder nada
+    for (const e of [{ tipo: 'modificar', id: 'b', datos: tx('B2'), depende_de: [] }, { tipo: 'anadir', datos: tx('Otro'), depende_de: ['a'], antes_de: ['b'] }, { tipo: 'dividir', id: 'b', partes: [tx('Uno'), tx('Dos')], seguidas: true },
+      { tipo: 'unir', id: 'b', con: 'c', datos: tx('BC') }, { tipo: 'adelantar', id: 'c', a: 'b' }, { tipo: 'quitar', id: 'mio' }]) {
+      const antes = foto(), rev = paso('b').revision;
+      ed(e);
+      const despues = foto();
+      assert.notEqual(antes, despues);
+      deshaz();
+      assert.deepEqual([foto(), ver()!.rehacer, ver()!.motivo], [antes, true, undefined], e.tipo);
+      deshaz();
+      assert.deepEqual([foto(), ver()!.rehacer], [despues, false], e.tipo);
+      deshaz();
+      assert.equal(foto(), antes, e.tipo);
+      assert.ok(paso('b').revision >= rev);
+    }
+    assert.ok(!plan().retirados?.includes('mio'), 'un paso recuperado no está retirado');
+    // Una reorganización aplicada también, y el agente recibe el plan bueno
+    const antes = foto();
+    proponer(raiz, plan().id, { tipo: 'mover', id: 'b', tras: 'c' });
+    resolverPropuesta(raiz, plan().id, plan().propuesta!.n, 'aplicar');
+    const vieja = plan().ultimoCambio!.cuando;
+    assert.match(ver()!.que, /reorganizar/);
+    deshaz();
+    assert.equal(foto(), antes);
+    assert.throws(() => deshacerCambio(raiz, plan().id, vieja), /ya no es el último/);
+    assert.match((await U.usar('esperar_avances')).t, /PLAN EDITADO[^]*Ha deshecho su último cambio del plan \(reorganizar los pasos\)/);
+    // El paso cuya aprobación se espera sigue esperándola si el cambio no lo bloquea
+    const pide = U.usar('solicitar_aprobacion', { id: 'a' });
+    await espera(500);
+    ed({ tipo: 'modificar', id: 'a', datos: tx('A2'), depende_de: [] });
+    deshaz();
+    assert.equal(paso('a').esperando, true);
+    // Que avance otro paso no lo impide; que empiece uno de los suyos, sí
+    ed({ tipo: 'modificar', id: 'c', datos: tx('C2'), depende_de: ['b'] });
+    orden('a', 'aceptar', { ejecutor: 'agente' });
+    assert.match((await pide).t, /^APROBADO/);
+    deshaz();
+    assert.deepEqual([paso('a').estado, paso('c').titulo], ['en_desarrollo', 'c']);
+    await U.usar('completar_paso', { id: 'a', resumen: 'r', resultado: 'ok' });
+    ed({ tipo: 'modificar', id: 'b', datos: tx('B3'), depende_de: ['a'] });
+    orden('b', 'aceptar', { ejecutor: 'humano' });
+    assert.match(ver()!.motivo!, /ha empezado o ha cambiado/);
+    assert.throws(deshaz, /ya no se puede deshacer/);
+    assert.equal(paso('b').estado, 'en_desarrollo');
+    // Y si lo modifica el agente, tampoco
+    ed({ tipo: 'modificar', id: 'c', datos: tx('C3'), depende_de: ['b'] });
+    assert.match((await U.usar('revisar_paso', { id: 'c', titulo: 'C4' })).t, /PLAN EDITADO/); // antes se entera del cambio
+    assert.equal((await U.usar('revisar_paso', { id: 'c', titulo: 'C4' })).e, false);
+    assert.throws(deshaz, /ya no se puede deshacer/);
+  }
   console.log('OK: servidores y hook de ' + AGENTE.producto);
 } finally {
   await Promise.all(servidores.map(s => new Promise(ok => { s.on('exit', ok); s.kill(); })));

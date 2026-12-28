@@ -17,7 +17,7 @@ En cualquier otro desarrollo que modifique archivos o ejecute comandos:
    - CAMBIOS PEDIDOS: usa revisar_paso y vuelve a solicitar la aprobación.
    - OMITIDO: no lo hagas.
 4. completar_paso puede esperar a que el usuario revise el resultado. Si responde CORRECCIONES, hazlas, repite la comprobación y vuelve a llamarla.
-5. El usuario puede editar el plan en el diagrama. Cuando una respuesta diga PLAN EDITADO, sigue la versión nueva y no deshagas sus cambios.
+5. El usuario puede editar el plan en el diagrama. Cuando una respuesta diga PLAN EDITADO, sigue la versión nueva y no deshagas sus cambios. Si dice REORGANIZACIÓN PROPUESTA, evalúala con evaluar_reorganizacion antes de seguir.
 6. Repite hasta que el plan termine. Antes de continuar sobre el trabajo de otros, lee los archivos que cambiaron.
 
 CRITERIOS PARA DIVIDIR

@@ -34,6 +34,8 @@
   let antesPorId = new Map();
   /** Formulario para editar el plan. Se conserva aunque el usuario mire otros pasos. */
   let edicion, numero = 0;
+  /** Reorganización que el usuario ha dejado de mirar, con su estado: si llega la evaluación, vuelve a salir. */
+  let ordenVisto, flechaDe, acabaDeArrastrar = false;
   const borradores = {}, elecciones = {};
   /** Cómo se comprobará cada paso, mientras se decide, y qué puntos manuales ha marcado el usuario. */
   const pruebas = {}, marcas = {};
@@ -100,6 +102,13 @@
     return { pos, an, al, ancho: MARGEN * 2 + (v ? total : ejeTotal), alto: MARGEN * 2 + (v ? ejeTotal : total) };
   }
 
+  /** Los pasos con las conexiones que propone el usuario, si está probando otro orden. */
+  const conOrden = plan => {
+    const x = plan.nuevoOrden;
+    return x && !x.caducada ? plan.pasos.map(p => x.conexiones[p.id] ? { ...p, depende_de: x.conexiones[p.id], depende_antes: p.depende_de } : p) : plan.pasos;
+  };
+  const claveOrden = x => `${x.n}/${x.estado}/${!!x.caducada}`;
+
   /** El paso, todo lo que necesita y todo lo que depende de él. */
   function relacionados(pasos, id) {
     const r = new Set([id]), porId = new Map(pasos.map(p => [p.id, p]));
@@ -113,10 +122,16 @@
     return { arriba: r, abajo, todos: new Set([...r, ...abajo]) };
   }
 
+  function dejarOrden() {
+    const x = datos.plan?.nuevoOrden;
+    if (x) ordenVisto = claveOrden(x);
+  }
+
   function elegir(id, resaltar = true) {
     camino = resaltar ? id : undefined;
     elegido = id;
     if (edicion) edicion.oculta = true;
+    dejarOrden();
     menuDe = undefined;
     pintar();
   }
@@ -136,7 +151,7 @@
       defs.append(m);
     }
     s.append(defs);
-    const lineas = [];
+    const lineas = [], toques = [];
     for (const p of pasos) for (const d of p.depende_de) {
       const a = pos.get(d), b = pos.get(p.id);
       let trazo;
@@ -148,18 +163,19 @@
         trazo = `M${x1} ${y1}C${x1 + 35} ${y1} ${x2 - 35} ${y2} ${x2} ${y2}`;
       }
       const dentro = rel && ((rel.arriba.has(d) && rel.arriba.has(p.id)) || (rel.abajo.has(d) && rel.abajo.has(p.id)));
-      lineas.push([dentro, svg('path', { d: trazo, class: `linea${dentro ? ' camino' : rel ? ' lejos' : ''}`, 'marker-end': `url(#flecha${dentro ? '-camino' : ''})` })]);
+      lineas.push([dentro, svg('path', { d: trazo, class: `linea${dentro ? ' camino' : rel ? ' lejos' : ''}${p.depende_antes && !p.depende_antes.includes(d) ? ' nueva' : ''}`, 'marker-end': `url(#flecha${dentro ? '-camino' : ''})` })]);
+      if (p.editable) toques.push(svg('path', { d: trazo, class: 'toque', 'data-de': d, 'data-a': p.id }));
     }
     // Las resaltadas, encima.
-    s.append(...lineas.sort((a, b) => !!a[0] - !!b[0]).map(l => l[1]));
+    s.append(...lineas.sort((a, b) => !!a[0] - !!b[0]).map(l => l[1]), ...toques);
     lienzo.append(s);
     for (const p of pasos) {
       const sit = situacion(p), [dibujo, etiqueta] = TEXTO[sit], { x, y } = pos.get(p.id);
       const quien = p.ejecutor ? icono(p.ejecutor, 'quien') : null;
       const estado = `${etiqueta}${p.ejecutor ? `. Lo hace: ${QUIEN[p.ejecutor]}` : ''}`;
       const cuerpo = el('button', {
-        className: 'cuerpo', id: `caja-${p.id}`, title: `${p.titulo}\n${estado}${p.comprobacion ? `\nSe comprueba: ${p.comprobacion}` : ''}`,
-        onclick: () => elegir(p.id, camino !== p.id),
+        className: 'cuerpo', id: `caja-${p.id}`, title: `${p.titulo}\n${estado}${p.comprobacion ? `\nSe comprueba: ${p.comprobacion}` : ''}${p.abreSesion ? '\nAl pulsar se abre su sesión' : ''}`,
+        onclick: () => { if (acabaDeArrastrar) return; elegir(p.id, camino !== p.id); if (p.abreSesion) verSesion(p, true); },
       });
       cuerpo.setAttribute('aria-label', `${p.titulo}. ${estado}`);
       if (prefs.compacta) cuerpo.append(icono(dibujo, 'marca'), el('span', { className: 'titulo', textContent: p.titulo }), ...(quien ? [quien] : []));
@@ -179,7 +195,12 @@
       if (p.id === elegido) clases.push('elegida');
       if (rel && !rel.todos.has(p.id)) clases.push('lejos');
       if (antesPorId.get(p.id) === 'bloqueado' && sit !== 'bloqueado') clases.push('desbloqueada');
+      if (p.editable) clases.push('movible');
+      if (p.depende_antes) clases.push('movida');
       const caja = el('div', { className: clases.join(' ') }, cuerpo, mas);
+      caja.dataset.paso = p.id;
+      // De aquí se tira para conectar con otro paso. Con el teclado se hace desde el menú.
+      if (!datos.archivado && pasos.some(q => q.editable && q !== p)) caja.append(el('div', { className: `asa${prefs.vertical ? ' abajo' : ''}`, title: 'Arrastra hasta otro paso para que espere a este' }));
       Object.assign(caja.style, { left: x + 'px', top: y + 'px', width: an + 'px', height: al + 'px' });
       lienzo.append(caja);
     }
@@ -234,6 +255,13 @@
       b('compacta', 'Compacta', 'Vista compacta: cajas de una línea', cambiar('compacta'), prefs.compacta),
       b('vertical', 'Vertical', 'Diagrama de arriba abajo', cambiar('vertical'), prefs.vertical));
     if (!datos.archivado) c.append(b('anadir', 'Añadir paso', 'Añadir un paso al plan', () => editar('anadir')));
+    const x = datos.plan.cambioPlan;
+    if (x) {
+      const verbo = x.rehacer ? 'Rehacer' : 'Deshacer';
+      const d = b('revertir', `${verbo} cambio`, x.motivo ?? `${verbo}: ${x.que}. Solo cambia el plan, no los archivos.`, () => vscode.postMessage({ tipo: 'revertirCambio', plan: datos.plan.id, cuando: x.cuando }));
+      d.disabled = !!x.motivo;
+      c.append(d);
+    }
     c.setAttribute('role', 'toolbar');
     c.setAttribute('aria-label', 'Vista del diagrama');
     return c;
@@ -263,6 +291,99 @@
       onclick: () => { datos.elegir = mios[(i + 1) % mios.length].id; camino = undefined; pintar(); },
     }));
     return d;
+  }
+
+  // --- Reorganizar el plan ---
+
+  const mover = gesto => vscode.postMessage({ tipo: 'mover', plan: datos.plan.id, gesto });
+  const decidirOrden = accion => vscode.postMessage({ tipo: 'propuesta', plan: datos.plan.id, n: datos.plan.nuevoOrden.n, accion });
+  const VEREDICTO = { viable: ['check', 'Viable', 'bien'], con_cambios: ['aviso', 'Viable con cambios', 'medio'], no_recomendable: ['cruz', 'No recomendable', 'mal'] };
+  /** [icono, texto, clase] del momento en que está la propuesta. */
+  const estadoOrden = x => x.caducada ? ['aviso', 'El plan ha cambiado', 'medio'] : x.estado === 'evaluada' ? VEREDICTO[x.veredicto]
+    : !x.atendida ? ['reloj', 'Pendiente de evaluar', 'medio'] : x.ocupada ? ['reloj', `${AGENTE} lo evaluará al acabar lo que está haciendo`, 'curso']
+    : ['giro', x.estado === 'evaluando' ? `${AGENTE} está evaluando el orden nuevo` : `Esperando a ${AGENTE}`, 'curso'];
+  function barraOrden(x, viendo) {
+    const [dibujo, texto, clase] = estadoOrden(x);
+    const d = el('div', { className: `turno orden orden-${clase}` }, icono(dibujo, 'marca'), el('span', {}, el('strong', { textContent: 'Orden nuevo sin aplicar. ' }), `${texto}.`),
+      el('span', { className: 'grupo' }, viendo ? null : boton('secundario', 'Ver', () => { ordenVisto = undefined; if (edicion) edicion.oculta = true; pintar(); }, 'ctl-orden'), boton('secundario', 'Descartar', () => decidirOrden('descartar'), 'ctl-descartar')));
+    d.setAttribute('role', 'status');
+    return d;
+  }
+  function detalleOrden(x) {
+    const [dibujo, texto, clase] = estadoOrden(x), lista = ids => ids.length ? ids.join(', ') : 'ninguno';
+    const d = el('div', { className: 'contenido' }, el('h2', { textContent: 'Reorganizar el plan' }),
+      el('p', { className: `estado orden-${clase}` }, icono(dibujo, 'marca'), el('span', { textContent: texto })));
+    if (x.caducada) d.append(el('p', { className: 'texto', textContent: x.caducada }));
+    else if (x.explicacion) d.append(el('p', { className: 'texto', textContent: x.explicacion }));
+    else if (!x.atendida) d.append(el('p', { className: 'texto', textContent: `${AGENTE} no está atendiendo el plan. Escribe «continúa el plan de ${MARCA}» en su conversación o abre una nueva.` }));
+    else d.append(el('p', { className: 'texto', textContent: 'Puedes seguir moviendo pasos: se evalúan todos juntos.' }));
+    if (x.avisos.length) d.append(el('h3', { textContent: 'Archivos en común' }), ...x.avisos.map(t => el('p', { className: 'choque', textContent: t })));
+    if (x.ajustes.length) d.append(el('h3', { textContent: `Ajustes que propone ${AGENTE}` }), ...x.ajustes.map(a => el('div', { className: 'ajuste' }, el('strong', { textContent: a.titulo }), el('ul', {},
+      a.esperaA ? el('li', {}, 'Esperaría a: ', a.esperaA.length ? a.esperaA.map(e => e.titulo + (e.motivo ? ` (${e.motivo})` : '')).join(', ') : 'ninguno') : null,
+      a.descripcion ? el('li', { className: 'texto', textContent: `Qué hay que hacer: ${a.descripcion}` }) : null,
+      a.comprobacion ? el('li', { className: 'texto', textContent: `Se comprueba: ${a.comprobacion}` }) : null,
+      a.archivos ? el('li', { textContent: `Archivos: ${lista(a.archivos)}` }) : null))));
+    if (x.cambios.length) d.append(el('h3', { textContent: 'Lo que has movido' }), ...x.cambios.map(c => el('div', { className: 'ajuste' }, el('strong', { textContent: c.titulo }),
+      el('ul', {}, el('li', { textContent: `Ahora espera a: ${lista(c.antes)}` }), el('li', { textContent: `Esperaría a: ${lista(c.ahora)}` })))));
+    const b = (principal, t, accion, id) => boton(principal ? 'principal' : 'secundario', t, accion, id);
+    const acciones = el('div', { className: 'acciones' }), aplicar = () => decidirOrden('aplicar');
+    if (!x.caducada) {
+      if (x.estado !== 'evaluada') { if (!x.atendida) acciones.append(b(true, `Abrir ${AGENTE}`, continuar)); acciones.append(b(false, 'Aplicar sin evaluar', aplicar, 'orden-aplicar')); }
+      else if (x.ajustes.length) acciones.append(b(true, 'Aplicar con los ajustes', () => decidirOrden('ajustada'), 'orden-ajustada'), b(false, 'Aplicar sin los ajustes', aplicar, 'orden-aplicar'));
+      else acciones.append(b(x.veredicto === 'viable', x.veredicto === 'viable' ? 'Aplicar' : 'Aplicar igualmente', aplicar, 'orden-aplicar'));
+    }
+    acciones.append(b(x.caducada || x.veredicto === 'no_recomendable', 'Descartar', () => decidirOrden('descartar'), 'orden-descartar'));
+    return el('section', { className: 'detalle' }, d, el('div', { className: 'pie' }, acciones));
+  }
+
+  /** Dónde caería lo que se arrastra: sobre otra caja o sobre una flecha. */
+  function destino(a, x, y) {
+    const t = document.elementFromPoint(x, y), caja = t?.closest?.('.caja'), flecha = t?.closest?.('.toque');
+    const pasos = conOrden(datos.plan), otro = caja && caja.dataset.paso !== a.id && pasos.find(p => p.id === caja.dataset.paso);
+    if (a.tipo === 'conexion') return otro && otro.editable ? { nodo: caja, gesto: { tipo: 'conectar', de: a.id, a: otro.id }, texto: `«${conPuntos(otro.titulo)}» esperará a este` } : undefined;
+    if (otro) return { nodo: caja, gesto: { tipo: 'mover', id: a.id, tras: otro.id }, texto: `Después de «${conPuntos(otro.titulo)}»` };
+    const { de, a: hasta } = flecha?.dataset ?? {};
+    return flecha && de !== a.id && hasta !== a.id ? { nodo: flecha, gesto: { tipo: 'mover', id: a.id, tras: de, antes_de: hasta }, texto: 'Entre estos dos pasos' } : undefined;
+  }
+  /** Lo que sigue al ratón. Va fuera de "app", que se vuelve a pintar cuando el plan avanza. */
+  function fantasma(a, x, y) {
+    const d = destino(a, x, y);
+    a.destino = d;
+    if (!a.nodo) {
+      a.nodo = el('div', { className: `fantasma ${a.tipo}` }, el('strong', { textContent: conPuntos(a.titulo) }), el('span', {}));
+      document.body.append(a.nodo);
+      if (a.tipo === 'conexion') { a.hilo = svg('svg', { class: 'hilo' }); a.hilo.append(svg('path', {})); document.body.append(a.hilo); }
+    }
+    a.nodo.style.left = Math.min(x + 14, innerWidth - 230) + 'px';
+    a.nodo.style.top = Math.min(y + 14, innerHeight - 60) + 'px';
+    a.nodo.lastChild.textContent = d ? d.texto : a.tipo === 'conexion' ? 'Suéltalo sobre un paso sin empezar' : 'Suéltalo sobre un paso o una flecha';
+    a.nodo.classList.toggle('vale', !!d);
+    const asa = a.hilo && app.querySelector(`.caja[data-paso="${CSS.escape(a.id)}"] .asa`)?.getBoundingClientRect();
+    if (asa) a.hilo.firstChild.setAttribute('d', `M${asa.x + asa.width / 2} ${asa.y + asa.height / 2}L${x} ${y}`);
+    for (const n of app.querySelectorAll('.destino')) if (n !== d?.nodo) n.classList.remove('destino');
+    d?.nodo.classList.add('destino');
+    // Cerca del borde, el diagrama avanza solo.
+    const z = zona(), r = z.getBoundingClientRect(), paso = (v, min, max) => v < min + 30 ? -14 : v > max - 30 ? 14 : 0;
+    z.scrollLeft += paso(x, r.left, r.right);
+    z.scrollTop += paso(y, r.top, r.bottom);
+  }
+  function quitarFantasma(a) {
+    a.nodo?.remove();
+    a.hilo?.remove();
+    for (const n of app.querySelectorAll('.destino')) n.classList.remove('destino');
+  }
+  function menuFlecha(plan) {
+    const { de, a, x, y } = flechaDe, nombre = id => conPuntos(plan.pasos.find(p => p.id === id)?.titulo ?? id);
+    const m = el('div', { className: 'menu' }, el('div', { className: 'rotulo', textContent: `«${nombre(a)}» espera a «${nombre(de)}»` }),
+      el('button', { textContent: 'Quitar esta conexión', onclick: () => { cerrarFlecha(); mover({ tipo: 'desconectar', de, a }); } }));
+    app.append(m);
+    m.style.left = Math.max(8, Math.min(x, innerWidth - m.offsetWidth - 8)) + 'px';
+    m.style.top = Math.max(8, Math.min(y, innerHeight - m.offsetHeight - 8)) + 'px';
+  }
+  function cerrarFlecha() {
+    if (!flechaDe) return;
+    flechaDe = undefined;
+    app.querySelector('.menu')?.remove();
   }
 
   /** Aviso y botones de un plan del historial. */
@@ -306,6 +427,7 @@
     if (sit === 'comprobando') lista.push(['Parar la comprobación', pararPrueba], ['Ver la salida', verSalida]);
     if (sit === 'permiso') lista.push(['Permitir los archivos', () => mandar(plan, p, 'permitir')], ['No permitir', () => mandar(plan, p, 'denegar', { comentario: '' })]);
     if (p.cambios?.some(c => c.visible)) lista.push(['Ver los cambios', () => vscode.postMessage({ tipo: 'verCambios', id: p.id })]);
+    if (p.conSesion) lista.push(['Ver la sesión', () => verSesion(p)]);
     if (sit === 'bloqueado') lista.push([`Antes debe terminar: ${p.faltan.map(id => plan.pasos.find(x => x.id === id).titulo).join(', ')}`]);
     if (sit === 'sin_atender') lista.push([`Abrir ${AGENTE} para continuar`, continuar]);
     if (sit === 'sin_abrir') lista.push(['Abrir la sesión otra vez', () => vscode.postMessage({ tipo: 'abrirSesion', id: p.id })]);
@@ -336,6 +458,7 @@
     for (const q of plan.pasos) if (q.editable && p.depende_de.includes(q.id) && !conAlgoEnMedio(plan.pasos, p.id, q.id)) {
       lista.push([`Poner antes de «${conPuntos(q.titulo)}»`, () => mandarEdicion({ tipo: 'adelantar', id: p.id, a: q.id })]);
     }
+    if (plan.pasos.length > 1) lista.push(['Mover a otro sitio...', () => editar('mover', p)]);
     lista.push(['Añadir un paso después...', () => editar('anadir', p)]);
     if (p.anadido) lista.push(['Quitar del plan...', () => mandarEdicion({ tipo: 'quitar', id: p.id })]);
     return lista;
@@ -367,12 +490,29 @@
     // Sin elegir un paso, el nuevo va al final.
     if (tipo === 'anadir') Object.assign(e, { datos: textos(), depende_de: p ? [p.id] : pasos.filter(x => !pasos.some(y => y.depende_de.includes(x.id))).map(x => x.id), antes_de: [] });
     if (tipo === 'dividir') Object.assign(e, { partes: [{ ...textos(p), comprobacion: '' }, { ...textos(), comprobacion: p.comprobacion ?? '' }], seguidas: true });
+    if (tipo === 'mover') Object.assign(e, { tras: conOrden(datos.plan).find(x => x.id !== p.id && !p.depende_de.includes(x.id))?.id ?? pasos.find(x => x !== p).id, antes_de: '' });
     if (tipo === 'unir') { const q = unibles(datos.plan, p)[0]; Object.assign(e, { con: q.id, datos: juntar(p, q) }); }
     pintar();
     app.querySelector('.formulario input, .formulario select')?.focus();
   }
 
-  const NOMBRES = { modificar: 'Editar paso', anadir: 'Añadir un paso', dividir: 'Dividir en dos', unir: 'Unir pasos' };
+  /** Lo mismo que arrastrar la caja, para quien use el teclado. */
+  function formularioMover(plan) {
+    const e = edicion, pasos = conOrden(plan);
+    const hijos = pasos.filter(p => p.editable && p.id !== e.id && p.depende_de.includes(e.tras));
+    const s = (id, clave, opciones) => el('select', { id, onchange: ev => { e[clave] = ev.target.value; if (clave === 'tras') e.antes_de = ''; pintar(); } }, ...opciones.map(([value, textContent]) => el('option', { value, textContent, selected: value === e[clave] })));
+    return el('section', { className: 'detalle' }, el('div', { className: 'contenido formulario' }, el('h2', { textContent: `${NOMBRES.mover}: ${e.nombre}` }),
+      el('p', { className: 'texto', textContent: `También puedes arrastrar la caja hasta otro paso o hasta una flecha. ${AGENTE} evalúa el orden nuevo antes de que lo apliques.` }),
+      el('label', { htmlFor: 'ed-tras', textContent: 'Después de' }), s('ed-tras', 'tras', pasos.filter(p => p.id !== e.id).map(p => [p.id, p.titulo])),
+      ...(hijos.length ? [el('label', { htmlFor: 'ed-antes', textContent: 'Y antes de' }), s('ed-antes', 'antes_de', [['', 'Ninguno'], ...hijos.map(p => [p.id, p.titulo])])] : [])),
+    el('div', { className: 'pie' }, el('div', { className: 'acciones' }, boton('principal', 'Proponer', () => {
+      edicion = undefined;
+      mover({ tipo: 'mover', id: e.id, tras: e.tras, ...(e.antes_de ? { antes_de: e.antes_de } : {}) });
+      pintar();
+    }, 'ed-guardar'), boton('secundario', 'Cancelar', () => { edicion = undefined; pintar(); }, 'ed-descartar'))));
+  }
+
+  const NOMBRES = { mover: 'Mover paso', modificar: 'Editar paso', anadir: 'Añadir un paso', dividir: 'Dividir en dos', unir: 'Unir pasos' };
   function formulario(plan) {
     const e = edicion, listo = () => [e.datos, ...e.partes ?? []].every(t => !t || (t.titulo.trim() && t.descripcion.trim()));
     const guardar = boton('principal', e.enviando ? 'Guardando...' : 'Guardar', () => {
@@ -491,6 +631,7 @@
   const marcados = p => [...marcas[`${claveDe(p)}/${p.ronda}`] ?? []];
   const darPorBueno = (plan, p) => mandar(plan, p, 'aprobar', { marcados: marcados(p) });
   const pedirCommit = p => vscode.postMessage({ tipo: 'commit', id: p.id, revision: p.revision, marcados: marcados(p) });
+  const verSesion = (p, sola = false) => vscode.postMessage({ tipo: 'verSesion', id: p.id, sola });
   const pararPrueba = () => vscode.postMessage({ tipo: 'pararPrueba' });
   const verSalida = () => vscode.postMessage({ tipo: 'verSalida' });
 
@@ -554,7 +695,8 @@
     const d = el('div', { className: 'contenido' },
       el('h2', { textContent: p.titulo }),
       el('p', { className: `estado ${sit}` }, icono(dibujo, 'marca'), el('span', { textContent: etiqueta + (sit === 'bloqueado' ? ` por: ${p.faltan.map(nombre).join(', ')}` : '') })));
-    if (p.ejecutor) d.append(el('p', { className: 'estado' }, icono(p.ejecutor), el('span', { textContent: `Lo hace: ${QUIEN[p.ejecutor]}` })));
+    if (p.ejecutor) d.append(el('p', { className: 'estado' }, icono(p.ejecutor), el('span', { textContent: `Lo hace: ${QUIEN[p.ejecutor]}` }), p.conSesion ? boton('enlace', 'Ver la sesión', () => verSesion(p), 'ver-sesion') : null));
+    if (p.enTerminal && p.estado !== 'hecho') d.append(el('p', { className: 'texto', textContent: 'Esta sesión está en una terminal. Puedes abrirla también aquí, pero no escribas en los dos sitios a la vez.' }));
     if (p.choca.length) d.append(el('p', { className: 'choque', textContent: `Toca los mismos archivos que un paso en marcha: ${p.choca.join(', ')}. Conviene esperar a que termine.` }));
     if (sit === 'permiso') d.append(el('h3', { textContent: 'Archivos que no estaban anunciados' }), el('ul', {}, ...p.peticion.archivos.map(a => el('li', {}, el('code', { textContent: a })))),
       el('p', { className: 'texto', textContent: p.peticion.motivo }),
@@ -742,6 +884,7 @@
     }
     const r = datos.respuesta;
     delete datos.respuesta;
+    const x = plan.nuevoOrden;
     if (r && r.n === edicion?.n) {
       if (r.error) Object.assign(edicion, { error: r.error, enviando: false, oculta: false }); else edicion = undefined;
     }
@@ -755,13 +898,17 @@
     if (pedido) { elegido = pedido; delete datos.elegir; if (edicion) edicion.oculta = true; }
     if (edicionActual()?.oculta && !edicion.tocada) edicion = undefined;
     const editando = edicionActual() && !edicion.oculta;
+    if (pedido || nueva) dejarOrden();
+    if (!x) ordenVisto = undefined;
+    const viendoOrden = x && !editando && ordenVisto !== claveOrden(x);
     const p = plan.pasos.find(x => x.id === elegido) ?? pendientes(plan.pasos)[0] ?? plan.pasos[0];
     elegido = p.id;
     if (!plan.pasos.some(x => x.id === camino)) camino = undefined;
     const hechos = plan.pasos.filter(x => x.estado === 'hecho' || x.estado === 'omitido').length;
     app.append(el('header', {}, el('h1', { textContent: plan.titulo }), el('span', { className: 'avance' }, el('progress', { value: hechos, max: plan.pasos.length }), `${hechos} de ${plan.pasos.length} pasos`,
       Object.assign(boton('secundario', 'Exportar', () => vscode.postMessage({ tipo: 'exportar' }), 'ctl-exportar'), { title: 'Abrir el plan como documento Markdown' }))),
-      ...(aviso ? [aviso] : []), datos.archivado ? deHistorial(plan) : turno(plan.pasos), el('main', {}, el('div', { className: 'mapa' }, diagrama(plan.pasos), controles()), divisor(), editando ? formulario(plan) : detalle(plan, p)));
+      ...(aviso ? [aviso] : []), datos.archivado ? deHistorial(plan) : turno(plan.pasos), ...(x ? [barraOrden(x, viendoOrden)] : []), el('main', {}, el('div', { className: 'mapa' }, diagrama(conOrden(plan)), controles()), divisor(),
+        editando ? edicion.tipo === 'mover' ? formularioMover(plan) : formulario(plan) : viendoOrden ? detalleOrden(x) : detalle(plan, p)));
     app.querySelector('main').style.setProperty('--ancho', prefs.ancho + 'px');
     // Un plan recién abierto se ajusta a la ventana, sin llegar a ser ilegible.
     if (zoom) aplicarZoom(); else ajustar(0.85);
@@ -769,7 +916,7 @@
     z.scrollLeft = sx; z.scrollTop = sy;
     if (pedido || nueva) document.getElementById(`caja-${p.id}`).scrollIntoView({ block: 'nearest', inline: 'nearest' });
     const det = app.querySelector('.contenido');
-    const clave = editando ? `edicion ${edicion.n}` : p.id;
+    const clave = editando ? `edicion ${edicion.n}` : viendoOrden ? 'orden' : p.id;
     det.dataset.id = clave;
     if (pasoAntes === clave) det.scrollTop = sd;
     const conMenu = plan.pasos.find(x => x.id === menuDe);
@@ -778,27 +925,38 @@
       app.append(m);
       situarMenu(m);
     }
+    if (flechaDe) menuFlecha(plan);
     // Restaurar el desplazamiento también lanza "scroll": solo se cierra si de verdad se movió.
     const x0 = z.scrollLeft, y0 = z.scrollTop;
-    z.onscroll = () => { if (z.scrollLeft !== x0 || z.scrollTop !== y0) cerrarMenu(false); };
+    z.onscroll = () => { if (z.scrollLeft !== x0 || z.scrollTop !== y0) { cerrarMenu(false); cerrarFlecha(); } };
     // La nota y las opciones del panel son de un paso concreto; no se hereda el foco al cambiar de paso.
     const mismo = idFoco && (pasoAntes === clave || /^(caja|mas|ctl)-/.test(idFoco)) && document.getElementById(idFoco);
     if (mismo) { mismo.focus({ preventScroll: true }); if (foco) mismo.setSelectionRange(...foco); }
   }
 
-  window.addEventListener('pointerdown', e => { if (!e.target.closest?.('.menu, .mas')) cerrarMenu(false); });
+  window.addEventListener('pointerdown', e => { if (!e.target.closest?.('.menu, .mas')) { cerrarMenu(false); cerrarFlecha(); } });
   window.addEventListener('keydown', e => {
     if (e.key !== 'Escape') return;
+    if (arrastre?.nodo) { arrastre.anulado = true; quitarFantasma(arrastre); return; }
+    if (flechaDe) return cerrarFlecha();
     if (menuDe) cerrarMenu(true); else if (camino) { camino = undefined; pintar(); }
   });
   // Arrastrar el fondo mueve el diagrama; pulsarlo sin arrastrar quita el resaltado.
   app.addEventListener('pointerdown', e => {
     const z = zona();
-    if (e.button !== 0 || !z?.contains(e.target) || e.target.closest('.caja')) return;
+    if (e.button !== 0 || !z?.contains(e.target)) return;
+    const caja = e.target.closest('.caja');
+    if (caja) {
+      const p = datos.plan.pasos.find(q => q.id === caja.dataset.paso), asa = e.target.closest('.asa');
+      if (asa) e.preventDefault();
+      if (p && !e.target.closest('.mas') && (asa || p.editable)) arrastre = { tipo: asa ? 'conexion' : 'caja', id: p.id, titulo: p.titulo, x: e.clientX, y: e.clientY };
+      return;
+    }
     const r = z.getBoundingClientRect();
     if (e.clientX - r.left > z.clientWidth || e.clientY - r.top > z.clientHeight) return; // barras de desplazamiento
     e.preventDefault();
-    arrastre = { tipo: 'mapa', x: e.clientX, y: e.clientY, sx: z.scrollLeft, sy: z.scrollTop };
+    const flecha = e.target.closest('.toque');
+    arrastre = { tipo: 'mapa', flecha: flecha && { ...flecha.dataset }, x: e.clientX, y: e.clientY, sx: z.scrollLeft, sy: z.scrollTop };
   });
   window.addEventListener('pointermove', e => {
     if (!arrastre) return;
@@ -806,20 +964,30 @@
     const dx = e.clientX - arrastre.x, dy = e.clientY - arrastre.y;
     if (Math.abs(dx) + Math.abs(dy) > 4) arrastre.movido = true;
     if (!arrastre.movido) return;
+    if (arrastre.anulado) return;
     document.body.dataset.arrastre = arrastre.tipo;
+    if (arrastre.tipo === 'caja' || arrastre.tipo === 'conexion') { cerrarMenu(false); return fantasma(arrastre, e.clientX, e.clientY); }
     if (arrastre.tipo === 'ancho') return ponerAncho(arrastre.ancho - dx);
     const z = zona();
     if (z) { z.scrollLeft = arrastre.sx - dx; z.scrollTop = arrastre.sy - dy; }
   });
-  function soltar() {
+  function soltar(soltado = false) {
     const a = arrastre;
     arrastre = undefined;
     delete document.body.dataset.arrastre;
     if (a?.tipo === 'ancho' && a.movido) guardarPrefs({});
-    if (a?.tipo === 'mapa' && !a.movido && camino) { camino = undefined; pintar(); }
+    if (a?.tipo === 'mapa' && !a.movido) {
+      if (a.flecha) { flechaDe = { ...a.flecha, x: a.x, y: a.y }; pintar(); }
+      else if (camino) { camino = undefined; pintar(); }
+    }
+    if (a?.tipo !== 'caja' && a?.tipo !== 'conexion') return;
+    quitarFantasma(a);
+    acabaDeArrastrar = !!a.movido; // al soltar también llega el clic de la caja
+    setTimeout(() => { acabaDeArrastrar = false; }, 50);
+    if (a.destino && !a.anulado && soltado) mover(a.destino.gesto);
   }
-  window.addEventListener('pointerup', soltar);
-  window.addEventListener('pointercancel', soltar);
+  window.addEventListener('pointerup', () => soltar(true));
+  window.addEventListener('pointercancel', () => soltar());
   // Ctrl + rueda, o el gesto de pellizco del panel táctil.
   app.addEventListener('wheel', e => {
     const z = zona();
@@ -828,8 +996,8 @@
     const r = z.getBoundingClientRect();
     ponerZoom(zoom * Math.exp(-limitar(e.deltaY, -50, 50) / 250), e.clientX - r.left, e.clientY - r.top);
   }, { passive: false });
-  window.addEventListener('resize', () => cerrarMenu(false));
-  window.addEventListener('blur', () => cerrarMenu(false));
+  window.addEventListener('resize', () => { cerrarMenu(false); cerrarFlecha(); });
+  window.addEventListener('blur', () => { cerrarMenu(false); cerrarFlecha(); });
   window.addEventListener('message', e => {
     datos = e.data;
     prefs ??= { compacta: false, vertical: false, ancho: 380, revisar: true, ...datos.prefs };

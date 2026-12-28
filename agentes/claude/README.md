@@ -79,6 +79,25 @@ Si dejas en blanco la comprobación o los archivos de un paso nuevo, Claude los 
 
 Claude recibe tus cambios en su siguiente llamada a Pasos IA, no al instante. Si el plan ya había terminado, pídele "continúa el plan de Pasos IA".
 
+**Deshacer cambio**, bajo el diagrama, devuelve el plan a como estaba antes de tu última edición o reorganización. Si te arrepientes, pulsa **Rehacer cambio**. No toca los archivos del proyecto, solo guarda el último cambio y deja de estar disponible si alguno de esos pasos empieza o Claude lo modifica.
+
+### Reorganizar el plan arrastrando
+
+Mueve los pasos sin empezar en el diagrama y Claude evalúa si el orden nuevo es viable antes de que lo apliques:
+
+- **Suelta una caja sobre otra** para que vaya después de ella. Lo que iba detrás de la caja movida pasa a esperar a lo que ella esperaba.
+- **Suéltala sobre una flecha** para ponerla entre esos dos pasos.
+- **Tira del círculo del borde** de una caja hasta otra para que la segunda espere a la primera.
+- **Pulsa una flecha** para quitar esa conexión.
+- Con el teclado: **▾**, **Mover a otro sitio...**. `Escape` anula un arrastre.
+
+El plan no cambia todavía: las conexiones nuevas se ven con línea discontinua. Pasos IA rechaza al momento lo imposible, como dos pasos que se esperan entre sí, y te avisa si dos pasos simultáneos tocarían los mismos archivos. Después la sesión que lleva el plan lee el código y responde **Viable**, **Viable con cambios** (con los ajustes que propone) o **No recomendable**. Tú decides si lo aplicas, con o sin ajustes, o lo descartas.
+
+- Si mueves varios pasos seguidos, se evalúan juntos.
+- Si Claude está desarrollando un paso, lo evalúa al acabarlo. Si ya no está atendiendo, el diagrama te ofrece abrirlo. También puedes aplicar el orden sin evaluar.
+- La evaluación es la opinión de Claude y consume uso de tu cuenta.
+- Si uno de los pasos movidos cambia o empieza entretanto, la propuesta caduca y hay que repetirla.
+
 ### Si Claude ya no está atendiendo
 
 Pasos IA no puede despertar una conversación que ya ha respondido. Si decides algo cuando Claude ha terminado, por ejemplo al deshacer un paso y volver a aceptarlo, la caja muestra **Falta que Claude continúe**. Escribe "continúa el plan de Pasos IA" en esa conversación, o pulsa **Abrir Claude** para seguir en una nueva.
@@ -126,6 +145,14 @@ Ejecuta **Pasos IA: Reglas de este proyecto** y escribe una regla por línea, po
 - Arrastra el borde del panel de detalle para cambiar su ancho.
 
 El color indica de quién es el turno: amarillo, tuyo; azul, de Claude; verde, terminado; gris, bloqueado u omitido.
+
+### Ir a la sesión de un paso
+
+Al pulsar la caja de un paso que está haciendo Claude, o que ha entregado y espera tu revisión, se abre también su conversación junto al diagrama. Si ya estaba abierta, va a ella.
+
+- **En los pasos terminados** se abre con el botón **Ver la sesión** del detalle. En los que no han empezado o haces tú no hay sesión que abrir.
+- **Si la sesión está en una terminal**, no se abre sola: aparecería la misma conversación en dos sitios. Puedes abrirla con el botón, pero no escribas en los dos a la vez.
+- **Para que no se abra sola**, desactiva `pasos.abrirSesionAlPulsar` en los ajustes de VS Code. El botón sigue funcionando.
 
 ### Volver a abrir el diagrama
 

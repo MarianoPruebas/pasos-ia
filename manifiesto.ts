@@ -90,6 +90,12 @@ export const MANIFIESTO = {
           scope: 'window',
           description: 'Minutos que puede durar la comprobación de un paso antes de cortarla.'
         },
+        [`${AGENTE.prefijo}.abrirSesionAlPulsar`]: {
+          type: 'boolean',
+          default: true,
+          scope: 'window',
+          description: `Al pulsar en el diagrama un paso que está haciendo ${AGENTE.nombre}, abre también su conversación. Si lo desactivas, usa el botón "Ver la sesión" del paso.`
+        },
         [`${AGENTE.prefijo}.avisos`]: {
           type: 'string',
           enum: [

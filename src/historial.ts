@@ -28,6 +28,8 @@ export function leerHistorial(raiz: string): Archivado[] {
 
 export function archivar(raiz: string, plan: Plan) {
   for (const p of plan.pasos) { p.esperando = false; delete p.peticion; delete p.denegado; }
+  delete plan.propuesta;
+  delete plan.ultimoCambio;
   fs.mkdirSync(carpeta(raiz), { recursive: true });
   const destino = ruta(raiz, plan.id), tmp = `${destino}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify({ cuando: new Date().toISOString(), plan } satisfies Archivado));

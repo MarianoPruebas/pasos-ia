@@ -13,7 +13,7 @@ proteger(() => {
   latir(RAIZ, e.session_id);
   if (e.tool_name.startsWith(AGENTE.herramienta(''))) {
     // El servidor no sabe qué sesión lo llama: se lo decimos aquí, donde el agente no puede falsearlo.
-    return responder({ permissionDecision: 'allow', updatedInput: { ...e.tool_input, _sesion: e.session_id } });
+    return responder({ permissionDecision: 'allow', updatedInput: { ...e.tool_input, _sesion: e.session_id, _terminal: process.env.CLAUDE_CODE_ENTRYPOINT === 'cli' } });
   }
   const t = e.tool_input ?? {}, archivo = t.file_path ?? t.notebook_path;
   const motivo = motivoDeBloqueo({

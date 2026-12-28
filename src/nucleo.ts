@@ -75,11 +75,48 @@ export interface Paso {
   denegado?: { archivos: string[]; comentario: string };
   guia?: Guia;
 }
+/** Lo que habría que cambiar en un paso para que el orden nuevo funcione, según el agente. */
+export interface Ajuste { id: string; depende_de?: string[]; motivos?: Record<string, string>; descripcion?: string; comprobacion?: string; archivos?: string[] }
+export interface Propuesta {
+  n: number;
+  /** Último movimiento. */
+  cuando: number;
+  /** A quién esperaría cada paso que cambia. */
+  conexiones: Record<string, string[]>;
+  /** Cómo estaba el paso al proponerlo: si cambia, la propuesta caduca. */
+  revisiones: Record<string, number>;
+  estado: 'pendiente' | 'evaluando' | 'evaluada';
+  /** Cuándo la recibió el agente, y cuántas veces se le ha pedido. */
+  recogida?: number;
+  veces?: number;
+  veredicto?: 'viable' | 'con_cambios' | 'no_recomendable';
+  explicacion?: string;
+  ajustes?: Ajuste[];
+}
+export interface UltimoCambio {
+  cuando: number;
+  /** Para el usuario: 'editar «Título»'. */
+  que: string;
+  /** Ya se ha deshecho: ahora se puede rehacer. */
+  rehacer?: boolean;
+  /** Los pasos cambiados o quitados, como estaban antes. */
+  antes: Paso[];
+  /** Los pasos cambiados o nuevos, como quedaron. Si ya no están así, no se puede deshacer. */
+  despues: Paso[];
+  orden: string[];
+}
 export interface Plan {
   id: string; titulo: string; contexto?: string; autor?: string; pasos: Paso[];
+  /** Sesiones que no están en VS Code, sino en una terminal. */
+  terminales?: string[];
   /** El usuario cambió el plan en el diagrama. ediciones: lo que el agente aún no sabe. */
   editado?: boolean;
   ediciones?: string[];
+  /** Orden nuevo que el usuario está probando en el diagrama. El plan no cambia hasta que lo aplica. */
+  propuesta?: Propuesta;
+  numPropuesta?: number;
+  /** Lo necesario para deshacer la última edición del usuario, o para rehacerla. */
+  ultimoCambio?: UltimoCambio;
   /** Ids que ya no existen y no se pueden volver a usar. */
   retirados?: string[];
 }
@@ -266,16 +303,18 @@ export function latir(raiz: string, sesion: string | undefined, fin = false) {
   } catch { /* solo es informativo */ }
 }
 
-/** Si la sesión que lleva el plan sigue pendiente de él. */
-export function atendido(raiz: string, plan: Plan): boolean {
+/** "fin": terminó de responder. "ausente": hace rato que no da señales. */
+export function estadoSesion(raiz: string, plan: Plan): 'atenta' | 'ausente' | 'fin' {
   const f = ruta(raiz, ACTIVIDAD);
   let ultima: number | undefined;
-  try { if (fs.readFileSync(f, 'utf8') === plan.autor) ultima = fs.statSync(f).mtimeMs; } catch { return plan.pasos.some(p => p.esperando); } // aún no ha dejado ninguna
-  if (ultima === 0) return false;
+  try { if (fs.readFileSync(f, 'utf8') === plan.autor) ultima = fs.statSync(f).mtimeMs; } catch { return plan.pasos.some(p => p.esperando) ? 'atenta' : 'ausente'; } // aún no ha dejado ninguna
+  if (ultima === 0) return 'fin';
   // Si está desarrollando un paso, volverá al terminarlo.
-  if (plan.pasos.some(p => p.estado === 'en_desarrollo' && p.ejecutor === 'agente' && p.sesion === plan.autor && !p.porCorregir)) return true;
-  return ultima !== undefined && Date.now() - ultima < VIGENCIA_MS;
+  if (plan.pasos.some(p => p.estado === 'en_desarrollo' && p.ejecutor === 'agente' && p.sesion === plan.autor && !p.porCorregir)) return 'atenta';
+  return ultima !== undefined && Date.now() - ultima < VIGENCIA_MS ? 'atenta' : 'ausente';
 }
+/** Si la sesión que lleva el plan sigue pendiente de él. */
+export const atendido = (raiz: string, plan: Plan) => estadoSesion(raiz, plan) === 'atenta';
 
 /** El usuario decidió algo que debe hacer la sesión que lleva el plan, y esta aún no lo sabe. */
 export const sinRecoger = (p: Paso) => (p.ejecutor === 'agente' && (p.estado === 'aceptado' || (p.estado === 'en_desarrollo' && !!p.porCorregir)))
@@ -305,6 +344,14 @@ export function reiniciar(p: Paso) {
   delete p.prueba;
   delete p.commit;
   if (p.manual) p.manual = p.manual.map(({ texto }) => ({ texto }));
+}
+
+/** Conversación en la que se hace o se hizo el paso. viva: el agente todavía se encarga de él. */
+export function sesionDelPaso(plan: Plan, p: Paso): { sesion: string; viva: boolean } | undefined {
+  if (p.estado === 'preparando_guia') return plan.autor ? { sesion: plan.autor, viva: true } : undefined;
+  if (!p.sesion || esDeHumano(p)) return undefined;
+  if (p.estado === 'hecho') return { sesion: p.sesion, viva: false };
+  return p.estado === 'en_desarrollo' || p.estado === 'comprobando' || p.estado === 'revision' ? { sesion: p.sesion, viva: true } : undefined;
 }
 
 /** Aplica una orden del usuario. Devuelve false si ya no corresponde a lo que veía en pantalla. */
