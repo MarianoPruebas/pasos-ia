@@ -1,4 +1,4 @@
-// Estado compartido entre la extensión, el hook y los servidores MCP (uno por sesión de Claude).
+// Estado compartido entre la extensión, el hook y los servidores MCP (uno por sesión de Copilot).
 // Toda modificación de plan.json se hace dentro de conCerrojo.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -25,7 +25,7 @@ export interface Paso {
   revision: number;
   esperando: boolean;
   ejecutor?: Ejecutor;
-  /** Sesión de Claude que lo está desarrollando. */
+  /** Sesión de Copilot que lo está desarrollando. */
   sesion?: string;
   comentario?: string;
   resumen?: string;
@@ -48,18 +48,18 @@ export interface Paso {
   deshecho?: boolean;
   /** Quién conviene que lo haga, según las reglas del proyecto. Decide el usuario. */
   sugerido?: Ejecutor;
-  /** Claude ya sabe que el usuario pidió cambios o una guía. */
+  /** Copilot ya sabe que el usuario pidió cambios o una guía. */
   recogido?: boolean;
   /** Lo añadió el usuario desde el diagrama. */
   anadido?: boolean;
-  /** El usuario dejó en blanco la comprobación o los archivos: los completa Claude. */
+  /** El usuario dejó en blanco la comprobación o los archivos: los completa Copilot. */
   porCompletar?: boolean;
   denegado?: { archivos: string[]; comentario: string };
   guia?: Guia;
 }
 export interface Plan {
   id: string; titulo: string; contexto?: string; autor?: string; pasos: Paso[];
-  /** El usuario cambió el plan en el diagrama. ediciones: lo que Claude aún no sabe. */
+  /** El usuario cambió el plan en el diagrama. ediciones: lo que Copilot aún no sabe. */
   editado?: boolean;
   ediciones?: string[];
   /** Ids que ya no existen y no se pueden volver a usar. */
@@ -78,7 +78,11 @@ export type Orden = { plan: string; id: string; revision: number } & (
   | { accion: 'terminar'; comentario: string }
 );
 
-export const CARPETA = '.pasos';
+export const CARPETA = '.stepnod-copilot';
+/** Archivo de hooks propio. */
+export const HOOKS = '.github/hooks/stepnod-copilot.json';
+/** Con estos archivos se podría apagar el control. */
+export const CONTROL = [HOOKS, '.github/copilot/settings.json', '.github/copilot/settings.local.json'];
 const ruta = (raiz: string, f: string) => path.join(raiz, CARPETA, f);
 
 function dormir(ms: number) {
@@ -92,7 +96,7 @@ export function conCerrojo<T>(raiz: string, f: () => T): T {
   for (;;) {
     try { fs.mkdirSync(c); break; } catch (e) {
       const codigo = (e as NodeJS.ErrnoException).code;
-      if (codigo === 'ENOENT') throw new Error('Pasos IA no está activado en este proyecto.');
+      if (codigo === 'ENOENT') throw new Error('Stepnod no está activado en este proyecto.');
       // En Windows, EPERM aparece un instante mientras otro proceso la borra.
       if (codigo !== 'EEXIST' && codigo !== 'EPERM') throw e;
       if (Date.now() > limite) throw new Error('El plan está ocupado. Vuelve a intentarlo.');
@@ -133,8 +137,8 @@ export function guardarPlan(raiz: string, plan: Plan) {
   }
 }
 
-/** Reglas que el usuario escribe para sus planes. Fuera de .pasos, para poder compartirlas con Git. */
-export const REGLAS = '.pasos-reglas.md';
+/** Reglas que el usuario escribe para sus planes. Fuera de .stepnod-copilot, para poder compartirlas con Git. */
+export const REGLAS = '.stepnod-reglas.md';
 const MAXIMO_REGLAS = 8000;
 export function leerReglas(raiz: string): string {
   let t: string;
@@ -203,8 +207,8 @@ export function pasoDeSesion(plan: Plan | undefined, sesion: string | undefined)
 export const enRevision = (plan: Plan, sesion: string | undefined) =>
   plan.pasos.find(p => p.estado === 'revision' && p.sesion === sesion);
 
-// Claude Code no avisa de que un turno ha terminado. La sesión que lleva el plan deja aquí una señal
-// mientras espera o trabaja; si la señal es antigua, nadie recogerá lo que decida el usuario.
+// La sesión que lleva el plan deja aquí una señal mientras espera o trabaja, y la pone a cero al
+// terminar de responder. Si es antigua, nadie recogerá lo que decida el usuario.
 const ACTIVIDAD = 'actividad';
 const VIGENCIA_MS = 45_000;
 
@@ -222,12 +226,13 @@ export function latir(raiz: string, sesion: string | undefined, fin = false) {
 
 /** Si la sesión que lleva el plan sigue pendiente de él. */
 export function atendido(raiz: string, plan: Plan): boolean {
+  const f = ruta(raiz, ACTIVIDAD);
+  let ultima: number | undefined;
+  try { if (fs.readFileSync(f, 'utf8') === plan.autor) ultima = fs.statSync(f).mtimeMs; } catch { /* aún no ha dejado ninguna */ }
+  if (ultima === 0) return false;
   // Si está desarrollando un paso, volverá al terminarlo.
   if (plan.pasos.some(p => p.estado === 'en_desarrollo' && p.ejecutor === 'agente' && p.sesion === plan.autor && !p.porCorregir)) return true;
-  const f = ruta(raiz, ACTIVIDAD);
-  try {
-    return fs.readFileSync(f, 'utf8') === plan.autor && Date.now() - fs.statSync(f).mtimeMs < VIGENCIA_MS;
-  } catch { return plan.pasos.some(p => p.esperando); } // conversación abierta con una versión anterior
+  return ultima !== undefined && Date.now() - ultima < VIGENCIA_MS;
 }
 
 /** El usuario decidió algo que debe hacer la sesión que lleva el plan, y esta aún no lo sabe. */

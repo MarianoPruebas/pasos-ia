@@ -1,4 +1,4 @@
-// Planes anteriores del proyecto. Sus copias de archivos siguen en .pasos/copias mientras estén aquí.
+// Planes anteriores del proyecto. Sus copias de archivos siguen en .stepnod-copilot/copias mientras estén aquí.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { CARPETA, Plan, conCerrojo, enMarcha, esDeHumano, guardarPlan, leerPlan, reiniciar, terminado } from './nucleo';

@@ -1,10 +1,10 @@
 // Copias de los archivos antes y después de cada paso, para que el usuario vea qué cambió.
-// Viven en .pasos/copias (Git la ignora) y se borran al presentar otro plan.
+// Viven en .stepnod-copilot/copias (Git la ignora) y se borran al presentar otro plan.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { CARPETA, Cambio, Paso, Plan, anunciado, bloqueos, dentro } from './nucleo';
+import { CARPETA, HOOKS, Cambio, Paso, Plan, anunciado, bloqueos, dentro } from './nucleo';
 
 export type Lado = 'antes' | 'despues';
 interface Ficha { archivo: string; existe: boolean; /** Demasiado grande para copiarlo: solo se sabe si cambió. */ sello?: string }
@@ -109,7 +109,7 @@ function anadirDeGit(raiz: string, plan: Plan, p: Paso, ahora: EstadoGit | undef
   const conocidos = new Set(plan.pasos.flatMap(q => fichas(raiz, plan.id, q.id).map(f => f.archivo.toLowerCase())));
   const sinCopia: Cambio[] = [];
   for (const rel of [...candidatos].slice(0, 200)) {
-    if (conocidos.has(rel.toLowerCase()) || rel.startsWith(`${CARPETA}/`) || rel === '.claude/settings.local.json') continue;
+    if (conocidos.has(rel.toLowerCase()) || rel.startsWith(`${CARPETA}/`) || rel === HOOKS) continue;
     if (plan.pasos.some(q => q !== p && q.estado !== 'pendiente' && anunciado(raiz, q, path.join(raiz, rel)))) continue;
     if (archivos[rel] !== undefined) { // ya tenía cambios sin confirmar: no se sabe cómo era
       sinCopia.push({ archivo: rel, tipo: fs.existsSync(path.join(raiz, rel)) ? 'modificado' : 'borrado', anunciado: anunciado(raiz, p, path.join(raiz, rel)), visible: false });

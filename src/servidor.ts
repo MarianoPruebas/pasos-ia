@@ -1,5 +1,5 @@
-// Servidor MCP por stdio (JSON-RPC, un mensaje por línea). Se ejecuta desde <proyecto>/.pasos/bin.
-// Cada sesión de Claude arranca el suyo. El hook añade "_sesion" a los argumentos para identificarla.
+// Servidor MCP por stdio (JSON-RPC, un mensaje por línea). Se ejecuta desde <proyecto>/.stepnod-copilot/bin.
+// Cada sesión de Copilot arranca el suyo. El hook añade "_sesion" a los argumentos para identificarla.
 import * as path from 'node:path';
 import * as readline from 'node:readline';
 import { randomUUID } from 'node:crypto';
@@ -11,44 +11,8 @@ import { archivar, esBorrador, podar } from './historial';
 import { antecesores, choques } from './edicion';
 
 const RAIZ = path.resolve(__dirname, '..', '..');
-// Claude Code corta las llamadas MCP sin actividad a los 30 min; respondemos antes.
+// Por debajo del límite que se pone en .mcp.json (proyecto.ts).
 const ESPERA_MS = 20 * 60_000;
-
-const INSTRUCCIONES = `Este proyecto usa Pasos IA: el usuario ve el plan como un diagrama, aprueba cada paso y elige quién lo hace.
-
-Si el usuario te pide TOMAR un paso, llama a tomar_paso con su id, desarrolla solo ese paso, haz su comprobación, llama a completar_paso y termina. No presentes otro plan.
-
-Si te pide CONTINUAR el plan, llama a continuar_plan en lugar de presentar otro y sigue desde el punto 2.
-
-En cualquier otro desarrollo que modifique archivos o ejecute comandos:
-1. Llama a ver_reglas e investiga con Read, Grep y Glob. Divide el trabajo con los criterios de abajo y llama a presentar_plan. Cualquier paso puede acabar en manos de otra sesión o del usuario, así que cada descripción debe entenderse sin haber leído esta conversación.
-2. Antes de cada paso llama a solicitar_aprobacion y espera el resultado. No pidas la aprobación por chat.
-3. Actúa según la respuesta:
-   - APROBADO: desarrolla SOLO ese paso, haz su comprobación y llama a completar_paso.
-   - DELEGADO o LO HACE EL USUARIO: no lo hagas tú. Sigue con otro paso disponible o llama a esperar_avances.
-   - GUÍA PEDIDA: no edites archivos. Llama a entregar_guia con el código completo y las instrucciones.
-   - CAMBIOS PEDIDOS: usa revisar_paso y vuelve a solicitar la aprobación.
-   - OMITIDO: no lo hagas.
-4. completar_paso puede esperar a que el usuario revise el resultado. Si responde CORRECCIONES, hazlas, repite la comprobación y vuelve a llamarla.
-5. El usuario puede editar el plan en el diagrama. Cuando una respuesta diga PLAN EDITADO, sigue la versión nueva y no deshagas sus cambios.
-6. Repite hasta que el plan termine. Antes de continuar sobre el trabajo de otros, lee los archivos que cambiaron.
-
-CRITERIOS PARA DIVIDIR
-Un buen paso cumple los cuatro:
-- Un solo resultado: se resume en una frase sin "y además".
-- Comprobable por sí mismo: una prueba, un comando o algo visible dice si está terminado.
-- No rompe nada: al acabarlo el proyecto sigue funcionando aunque no se haga el siguiente.
-- Revisable de una vez: el usuario puede entenderlo y aceptarlo sin estudiarlo por partes.
-No separes cambios que solo tienen sentido juntos (una función y sus pruebas) ni pasos que cueste más explicar que hacer.
-Dos pasos son independientes solo si se cumplen los tres:
-- Ninguno necesita el resultado del otro.
-- No tocan los mismos archivos ni recursos comunes: dependencias, migraciones, configuración.
-- El contrato entre ambos (nombres, tipos, formato de datos) ya está fijado. Si no lo está, crea antes un paso corto que lo defina y haz que ambos dependan de él.
-Si dudas, declara la dependencia y explica el motivo.
-
-Anuncia en cada paso todos los archivos que tocará, también los de pruebas, configuración y dependencias. Si al desarrollarlo necesitas otro, llama a pedir_archivos antes de tocarlo, aunque sea con un comando.
-
-Un hook bloquea ediciones y comandos a las sesiones sin un paso aprobado. No intentes eludirlo ni toques la carpeta .pasos.`;
 
 const texto = { type: 'string', minLength: 1 };
 const lista = { type: 'array', items: { type: 'string' } };
@@ -301,7 +265,7 @@ const describir = (p: Paso) => [
 ].filter(Boolean).join('\n');
 
 const hayNovedades = (plan: Plan | undefined, sesion?: string): plan is Plan => !!plan?.ediciones?.length && plan.autor === sesion;
-/** Claude no debe cambiar un plan sin saber lo que el usuario acaba de editar. La respuesta lleva detrás los cambios. */
+/** Copilot no debe cambiar un plan sin saber lo que el usuario acaba de editar. La respuesta lleva detrás los cambios. */
 function comprobarNovedades(plan: Plan, sesion?: string) {
   if (hayNovedades(plan, sesion)) throw new Error('No se ha hecho nada, porque el usuario acaba de editar el plan. Lee sus cambios y vuelve a llamar si todavía hace falta.');
 }
@@ -357,7 +321,7 @@ function resolver(plan: Plan, p: Paso, sesion?: string): string | undefined {
     case 'cambios': return `CAMBIOS PEDIDOS por el usuario: ${p.comentario}\nAjusta el paso con revisar_paso y vuelve a solicitar la aprobación.`;
     case 'preparando_guia': return `GUÍA PEDIDA. El usuario hará "${p.titulo}" con tu ayuda. No edites archivos: lee lo que necesites y llama a entregar_guia con todo el código y las instrucciones.${indicaciones(p)}`;
   }
-  if (p.ejecutor === 'sesion') return `DELEGADO en otra sesión de Claude. No hagas este paso. ${sigue()}`;
+  if (p.ejecutor === 'sesion') return `DELEGADO en otra sesión de Copilot. No hagas este paso. ${sigue()}`;
   if (esDeHumano(p)) return `LO HACE EL USUARIO. No hagas este paso. ${sigue()}`;
   if (p.estado === 'aceptado') empezar(plan, p, sesion);
   else if (p.sesion && p.sesion !== sesion) {
@@ -591,7 +555,7 @@ async function atender(m: { id?: unknown; method?: string; params?: any }) {
     case 'initialize':
       return enviar({ id: m.id, result: {
         protocolVersion: m.params?.protocolVersion ?? '2025-06-18',
-        capabilities: { tools: {} }, serverInfo: { name: 'pasos', version: '0.12.1' }, instructions: INSTRUCCIONES,
+        capabilities: { tools: {} }, serverInfo: { name: 'stepnod-copilot', version: '0.1.0' },
       } });
     case 'ping': return enviar({ id: m.id, result: {} });
     case 'tools/list': return enviar({ id: m.id, result: { tools: HERRAMIENTAS } });

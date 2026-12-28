@@ -42,7 +42,7 @@ function limpiar(raiz: string, t: Textos): Textos {
   return r;
 }
 
-/** Pone los textos. Lo que el usuario deje en blanco tendrá que completarlo Claude. */
+/** Pone los textos. Lo que el usuario deje en blanco tendrá que completarlo Copilot. */
 function escribir(p: Paso, t: Textos, nuevo = false) {
   const faltan = !t.comprobacion || (!t.archivos.length && (nuevo || p.archivos.length > 0 || !!p.porCompletar));
   Object.assign(p, t);
@@ -74,8 +74,8 @@ function retirar(plan: Plan, p: Paso) {
   (plan.retirados ??= []).push(p.id);
 }
 
-/** Aplica el cambio y lo anota para contárselo a Claude. Falla sin tocar nada si el resultado no es válido. */
-export function editar(raiz: string, e: Edicion): { id: string; /** El plan ya había terminado: puede que Claude no esté atento. */ terminado: boolean } {
+/** Aplica el cambio y lo anota para contárselo a Copilot. Falla sin tocar nada si el resultado no es válido. */
+export function editar(raiz: string, e: Edicion): { id: string; /** El plan ya había terminado: puede que Copilot no esté atento. */ terminado: boolean } {
   return conCerrojo(raiz, () => {
     const plan = leerPlan(raiz);
     if (!plan || plan.id !== e.plan) throw new Error('Este plan ya no es el actual.');
@@ -170,7 +170,7 @@ export function editar(raiz: string, e: Edicion): { id: string; /** El plan ya h
       }
       case 'quitar': {
         foco = editable(e.id);
-        if (!foco.anadido) throw new Error('Solo se quitan los pasos que añadiste tú. Los de Claude puedes omitirlos.');
+        if (!foco.anadido) throw new Error('Solo se quitan los pasos que añadiste tú. Los de Copilot puedes omitirlos.');
         for (const p of plan.pasos) if (p.depende_de.includes(foco.id)) {
           esperarA(p, foco.depende_de);
           noEsperarA(p, foco.id);

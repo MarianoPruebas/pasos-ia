@@ -2,7 +2,7 @@
 import { Ejecutor, Estado, Paso, Plan, terminado } from './nucleo';
 
 const QUIEN: Record<Ejecutor, string> = {
-  agente: 'Claude', sesion: 'Claude, en otra sesión', humano: 'el desarrollador', guia: 'el desarrollador, con una guía de Claude',
+  agente: 'Copilot', sesion: 'Copilot, en otra sesión', humano: 'el desarrollador', guia: 'el desarrollador, con una guía de Copilot',
 };
 const ESTADO: Record<Estado, string> = {
   hecho: 'Hecho', omitido: 'Omitido', revision: 'En revisión', en_desarrollo: 'En desarrollo', aceptado: 'En desarrollo',
@@ -30,7 +30,7 @@ export function exportar(plan: Plan): string {
     partes.push(`## ${i + 1}. ${titulo(p.titulo)}`, `**${ESTADO[p.estado]}**${p.ejecutor && p.estado !== 'omitido' ? `. Lo ${p.estado === 'hecho' ? 'hizo' : 'hace'} ${QUIEN[p.ejecutor]}.` : ''}`, p.descripcion);
     const entregado = p.estado === 'hecho' || p.estado === 'revision';
     if (entregado && p.resumen) partes.push(`**Resultado:** ${p.resumen}`);
-    if (entregado && p.resultado) partes.push(`**Comprobación, según Claude:** ${p.resultado}`);
+    if (entregado && p.resultado) partes.push(`**Comprobación, según Copilot:** ${p.resultado}`);
     else if (p.comprobacion) partes.push(`**Cómo se comprueba:** ${p.comprobacion}`);
     if (entregado && p.cambios?.length) partes.push(`**Archivos cambiados:**\n\n${p.cambios.map(c => `- ${codigo(c.archivo)} (${c.tipo})`).join('\n')}`);
     else if (p.archivos.length) partes.push(`**Archivos previstos:** ${p.archivos.map(codigo).join(', ')}`);

@@ -1,9 +1,9 @@
-// Conecta y desconecta Claude Code en un proyecto, respetando la configuración existente.
+// Conecta y desconecta Copilot en un proyecto, respetando la configuración existente.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { CARPETA } from './nucleo';
+import { CARPETA, HOOKS } from './nucleo';
 
-const MARCA = `${CARPETA}/bin/hook.cjs`;
+const SERVIDOR = 'stepnod-copilot';
 type Json = Record<string, any>;
 
 function leerJson(f: string): Json {
@@ -18,26 +18,34 @@ function leerJson(f: string): Json {
 }
 function guardarJson(f: string, v: Json) {
   fs.mkdirSync(path.dirname(f), { recursive: true });
-  fs.writeFileSync(f, JSON.stringify(v, null, 2) + '\n');
+  const t = JSON.stringify(v, null, 2) + '\n';
+  if (!fs.existsSync(f) || fs.readFileSync(f, 'utf8') !== t) fs.writeFileSync(f, t);
 }
-const rutas = (raiz: string) => ({
-  mcp: path.join(raiz, '.mcp.json'),
-  ajustes: path.join(raiz, '.claude', 'settings.local.json'),
-});
-const esNuestro = (grupo: Json) => JSON.stringify(grupo).includes(MARCA);
+const rutaMcp = (raiz: string) => path.join(raiz, '.mcp.json');
+const rutaHooks = (raiz: string) => path.join(raiz, ...HOOKS.split('/'));
 
-function ponerHook(aj: Json) {
-  aj.hooks ??= {};
-  aj.hooks.PreToolUse = [
-    ...(aj.hooks.PreToolUse ?? []).filter((g: Json) => !esNuestro(g)),
-    {
-      matcher: '^(Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell|mcp__pasos__.*)$',
-      hooks: [{ type: 'command', command: 'node', args: [`\${CLAUDE_PROJECT_DIR}/${MARCA}`] }],
-    },
-  ];
-}
+// Copilot deja pasar la herramienta si el hook agota su tiempo, así que se le da margen de sobra.
+// Si este archivo llega por Git a quien no usa Stepnod, el script no existe y no se bloquea nada.
+const lanzar = (extra: Json = {}) => [{
+  type: 'command',
+  bash: `if [ -f ${CARPETA}/bin/hook.cjs ]; then node ${CARPETA}/bin/hook.cjs; fi`,
+  powershell: `if (Test-Path ${CARPETA}/bin/hook.cjs) { node ${CARPETA}/bin/hook.cjs; exit $LASTEXITCODE }`,
+  timeoutSec: 120,
+  ...extra,
+}];
+const NUESTROS: Json = {
+  version: 1,
+  hooks: {
+    SessionStart: lanzar(),
+    Stop: lanzar(),
+    // Copilot da a los hooks los nombres de Claude (Edit, Bash); se incluyen también los suyos.
+    PreToolUse: lanzar({ matcher: `Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell|create|edit|str_replace_editor|apply_patch|bash|powershell|write_bash|write_powershell|${SERVIDOR}-.*` }),
+  },
+};
 
 export const estaActivo = (raiz: string) => fs.existsSync(path.join(raiz, CARPETA, 'bin', 'servidor.cjs'));
+/** La versión para Claude Code también la obedecería Copilot: las dos a la vez se bloquean entre sí. */
+export const usaVersionClaude = (raiz: string) => fs.existsSync(path.join(raiz, '.pasos', 'bin', 'hook.cjs'));
 
 export function copiarScripts(raiz: string, dist: string) {
   const bin = path.join(raiz, CARPETA, 'bin');
@@ -49,41 +57,24 @@ export function copiarScripts(raiz: string, dist: string) {
 /** Pone al día un proyecto activado con una versión anterior de la extensión. */
 export function actualizar(raiz: string, dist: string) {
   copiarScripts(raiz, dist);
-  const { ajustes } = rutas(raiz);
-  const aj = leerJson(ajustes);
-  if (!aj.hooks?.PreToolUse?.some(esNuestro)) return; // el usuario lo quitó a mano
-  const antes = JSON.stringify(aj);
-  ponerHook(aj);
-  if (JSON.stringify(aj) !== antes) guardarJson(ajustes, aj);
+  if (fs.existsSync(rutaHooks(raiz))) guardarJson(rutaHooks(raiz), NUESTROS); // si no está, el usuario lo quitó a mano
 }
 
 export function conectar(raiz: string, dist: string) {
-  const r = rutas(raiz);
-  // Se leen los dos antes de escribir, para no dejarlo a medias si uno es inválido.
-  const mcp = leerJson(r.mcp), aj = leerJson(r.ajustes);
+  const mcp = leerJson(rutaMcp(raiz)); // antes de escribir nada, por si es inválido
   copiarScripts(raiz, dist);
-
-  (mcp.mcpServers ??= {}).pasos = { command: 'node', args: [`\${CLAUDE_PROJECT_DIR:-.}/${CARPETA}/bin/servidor.cjs`] };
-
-  ponerHook(aj);
-  aj.enabledMcpjsonServers = [...new Set([...(aj.enabledMcpjsonServers ?? []), 'pasos'])];
-  aj.permissions ??= {};
-  aj.permissions.allow = [...new Set([...(aj.permissions.allow ?? []), 'mcp__pasos'])];
-
-  guardarJson(r.ajustes, aj);
-  guardarJson(r.mcp, mcp);
+  (mcp.mcpServers ??= {})[SERVIDOR] = { type: 'stdio', command: 'node', args: [`${CARPETA}/bin/servidor.cjs`], tools: ['*'], deferTools: 'never', timeout: 30 * 60_000 };
+  guardarJson(rutaHooks(raiz), NUESTROS);
+  guardarJson(rutaMcp(raiz), mcp);
 }
 
 export function desconectar(raiz: string) {
-  const r = rutas(raiz);
-  const mcp = leerJson(r.mcp), aj = leerJson(r.ajustes);
-  if (mcp.mcpServers?.pasos) {
-    delete mcp.mcpServers.pasos;
-    guardarJson(r.mcp, mcp);
+  const mcp = leerJson(rutaMcp(raiz));
+  if (mcp.mcpServers?.[SERVIDOR]) {
+    delete mcp.mcpServers[SERVIDOR];
+    guardarJson(rutaMcp(raiz), mcp);
   }
-  if (aj.hooks?.PreToolUse) aj.hooks.PreToolUse = aj.hooks.PreToolUse.filter((g: Json) => !esNuestro(g));
-  if (aj.enabledMcpjsonServers) aj.enabledMcpjsonServers = aj.enabledMcpjsonServers.filter((x: string) => x !== 'pasos');
-  if (aj.permissions?.allow) aj.permissions.allow = aj.permissions.allow.filter((x: string) => x !== 'mcp__pasos');
-  if (fs.existsSync(r.ajustes)) guardarJson(r.ajustes, aj);
+  fs.rmSync(rutaHooks(raiz), { force: true });
+  for (const d of ['.github/hooks', '.github']) try { fs.rmdirSync(path.join(raiz, d)); } catch { break; } // solo si han quedado vacías
   fs.rmSync(path.join(raiz, CARPETA), { recursive: true, force: true });
 }

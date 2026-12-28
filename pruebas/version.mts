@@ -8,8 +8,8 @@ assert.deepEqual([['v0.10.0', '0.9.9'], ['1.0.0', '0.9.9'], ['0.5.0', '0.5.0'], 
 
 const vsix = Buffer.from('contenido');
 const digest = 'sha256:' + createHash('sha256').update(vsix).digest('hex');
-const url = `https://github.com/${REPO}/releases/download/v0.6.0/pasos-ia.vsix`;
-const publicada = (x = {}) => ({ tag_name: 'v0.6.0', html_url: 'h', assets: [{ name: 'pasos-ia.vsix', browser_download_url: url, digest, ...x }] });
+const url = `https://github.com/${REPO}/releases/download/v0.6.0/stepnod-copilot.vsix`;
+const publicada = (x = {}) => ({ tag_name: 'v0.6.0', html_url: 'h', assets: [{ name: 'stepnod-copilot.vsix', browser_download_url: url, digest, ...x }] });
 let respuesta: () => Response;
 globalThis.fetch = async () => respuesta();
 

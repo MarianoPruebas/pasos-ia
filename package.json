@@ -1,8 +1,8 @@
 {
-  "name": "pasos-ia",
-  "displayName": "Pasos IA",
-  "description": "Muestra el plan de Claude Code como un diagrama y te deja aprobar cada paso y elegir quién lo hace: el agente, otra sesión o tú.",
-  "version": "0.12.1",
+  "name": "stepnod-copilot",
+  "displayName": "Stepnod para Copilot",
+  "description": "Muestra el plan de Copilot como un diagrama y te deja aprobar cada paso y elegir quién lo hace: el agente, otra sesión o tú.",
+  "version": "0.1.0",
   "publisher": "local",
   "private": true,
   "license": "UNLICENSED",
@@ -24,67 +24,67 @@
   "contributes": {
     "commands": [
       {
-        "command": "pasos.activar",
+        "command": "stepnodCopilot.activar",
         "title": "Activar en este proyecto",
-        "category": "Pasos IA"
+        "category": "Stepnod para Copilot"
       },
       {
-        "command": "pasos.abrir",
+        "command": "stepnodCopilot.abrir",
         "title": "Abrir diagrama",
-        "category": "Pasos IA",
+        "category": "Stepnod para Copilot",
         "icon": "$(type-hierarchy)"
       },
       {
-        "command": "pasos.pausa",
+        "command": "stepnodCopilot.pausa",
         "title": "Pausar o reanudar el control",
-        "category": "Pasos IA"
+        "category": "Stepnod para Copilot"
       },
       {
-        "command": "pasos.desactivar",
+        "command": "stepnodCopilot.desactivar",
         "title": "Desactivar en este proyecto",
-        "category": "Pasos IA"
+        "category": "Stepnod para Copilot"
       },
       {
-        "command": "pasos.actualizar",
+        "command": "stepnodCopilot.actualizar",
         "title": "Buscar actualizaciones",
-        "category": "Pasos IA"
+        "category": "Stepnod para Copilot"
       },
       {
-        "command": "pasos.verPlan",
+        "command": "stepnodCopilot.verPlan",
         "title": "Ver plan",
-        "category": "Pasos IA"
+        "category": "Stepnod para Copilot"
       },
       {
-        "command": "pasos.retomarPlan",
+        "command": "stepnodCopilot.retomarPlan",
         "title": "Retomar...",
-        "category": "Pasos IA"
+        "category": "Stepnod para Copilot"
       },
       {
-        "command": "pasos.borrarPlan",
+        "command": "stepnodCopilot.borrarPlan",
         "title": "Borrar...",
-        "category": "Pasos IA"
+        "category": "Stepnod para Copilot"
       },
       {
-        "command": "pasos.exportar",
+        "command": "stepnodCopilot.exportar",
         "title": "Exportar plan a Markdown",
-        "category": "Pasos IA"
+        "category": "Stepnod para Copilot"
       },
       {
-        "command": "pasos.reglas",
+        "command": "stepnodCopilot.reglas",
         "title": "Reglas de este proyecto",
-        "category": "Pasos IA"
+        "category": "Stepnod para Copilot"
       }
     ],
     "configuration": {
-      "title": "Pasos IA",
+      "title": "Stepnod para Copilot",
       "properties": {
-        "pasos.buscarActualizaciones": {
+        "stepnodCopilot.buscarActualizaciones": {
           "type": "boolean",
           "default": true,
           "scope": "application",
-          "description": "Busca versiones nuevas de Pasos IA en GitHub cada 6 horas. Nunca las instala sin preguntarte."
+          "description": "Busca versiones nuevas de Stepnod en GitHub cada 6 horas. Nunca las instala sin preguntarte."
         },
-        "pasos.avisos": {
+        "stepnodCopilot.avisos": {
           "type": "string",
           "enum": [
             "todos",
@@ -98,102 +98,102 @@
           ],
           "default": "todos",
           "scope": "window",
-          "description": "Qué avisos muestra Pasos IA cuando el diagrama no está a la vista."
+          "description": "Qué avisos muestra Stepnod cuando el diagrama no está a la vista."
         }
       }
     },
     "viewsContainers": {
       "activitybar": [
         {
-          "id": "pasos",
-          "title": "Pasos IA",
+          "id": "stepnodCopilot",
+          "title": "Stepnod para Copilot",
           "icon": "media/icono.svg"
         }
       ]
     },
     "views": {
-      "pasos": [
+      "stepnodCopilot": [
         {
-          "id": "pasos.lista",
+          "id": "stepnodCopilot.lista",
           "name": "Plan",
           "icon": "media/icono.svg"
         },
         {
-          "id": "pasos.historial",
+          "id": "stepnodCopilot.historial",
           "name": "Planes anteriores",
           "icon": "media/icono.svg",
-          "when": "pasos.activo",
+          "when": "stepnodCopilot.activo",
           "visibility": "collapsed"
         }
       ]
     },
     "viewsWelcome": [
       {
-        "view": "pasos.lista",
+        "view": "stepnodCopilot.lista",
         "when": "workspaceFolderCount == 0",
-        "contents": "Abre la carpeta de un proyecto para usar Pasos IA.\n[Abrir carpeta](command:vscode.openFolder)"
+        "contents": "Abre la carpeta de un proyecto para usar Stepnod.\n[Abrir carpeta](command:vscode.openFolder)"
       },
       {
-        "view": "pasos.lista",
-        "when": "workspaceFolderCount != 0 && !pasos.activo",
-        "contents": "Pasos IA no está activado en este proyecto.\n[Activar en este proyecto](command:pasos.activar)"
+        "view": "stepnodCopilot.lista",
+        "when": "workspaceFolderCount != 0 && !stepnodCopilot.activo",
+        "contents": "Stepnod no está activado en este proyecto.\n[Activar en este proyecto](command:stepnodCopilot.activar)"
       },
       {
-        "view": "pasos.lista",
-        "when": "pasos.activo",
-        "contents": "Todavía no hay un plan. Abre una conversación nueva de Claude Code y pídele un desarrollo."
+        "view": "stepnodCopilot.lista",
+        "when": "stepnodCopilot.activo",
+        "contents": "Todavía no hay un plan. Abre una conversación nueva de Copilot y pídele un desarrollo."
       },
       {
-        "view": "pasos.historial",
-        "contents": "Aquí aparecerán los planes anteriores cuando Claude presente uno nuevo."
+        "view": "stepnodCopilot.historial",
+        "contents": "Aquí aparecerán los planes anteriores cuando Copilot presente uno nuevo."
       }
     ],
     "menus": {
       "view/title": [
         {
-          "command": "pasos.abrir",
-          "when": "view == pasos.lista && pasos.activo",
+          "command": "stepnodCopilot.abrir",
+          "when": "view == stepnodCopilot.lista && stepnodCopilot.activo",
           "group": "navigation"
         },
         {
-          "command": "pasos.exportar",
-          "when": "view == pasos.lista && pasos.activo",
+          "command": "stepnodCopilot.exportar",
+          "when": "view == stepnodCopilot.lista && stepnodCopilot.activo",
           "group": "1"
         },
         {
-          "command": "pasos.reglas",
-          "when": "view == pasos.lista && pasos.activo",
+          "command": "stepnodCopilot.reglas",
+          "when": "view == stepnodCopilot.lista && stepnodCopilot.activo",
           "group": "1"
         }
       ],
       "view/item/context": [
         {
-          "command": "pasos.retomarPlan",
-          "when": "view == pasos.historial && viewItem == incompleto",
+          "command": "stepnodCopilot.retomarPlan",
+          "when": "view == stepnodCopilot.historial && viewItem == incompleto",
           "group": "1"
         },
         {
-          "command": "pasos.borrarPlan",
-          "when": "view == pasos.historial",
+          "command": "stepnodCopilot.borrarPlan",
+          "when": "view == stepnodCopilot.historial",
           "group": "2"
         },
         {
-          "command": "pasos.exportar",
-          "when": "view == pasos.historial",
+          "command": "stepnodCopilot.exportar",
+          "when": "view == stepnodCopilot.historial",
           "group": "1"
         }
       ],
       "commandPalette": [
         {
-          "command": "pasos.verPlan",
+          "command": "stepnodCopilot.verPlan",
           "when": "false"
         },
         {
-          "command": "pasos.retomarPlan",
+          "command": "stepnodCopilot.retomarPlan",
           "when": "false"
         },
         {
-          "command": "pasos.borrarPlan",
+          "command": "stepnodCopilot.borrarPlan",
           "when": "false"
         }
       ]
@@ -203,7 +203,7 @@
     "check": "tsc --noEmit",
     "build": "esbuild src/extension.ts src/servidor.ts src/hook.ts --bundle --platform=node --target=node18 --format=cjs --external:vscode --outdir=dist --out-extension:.js=.cjs",
     "test": "npm run check && npm run build && node pruebas/version.mts && node pruebas/flujo.mts",
-    "package": "npm test && vsce package --no-dependencies --allow-missing-repository --skip-license --out pasos-ia.vsix"
+    "package": "npm test && vsce package --no-dependencies --allow-missing-repository --skip-license --out stepnod-copilot.vsix"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",

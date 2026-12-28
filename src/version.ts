@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 
 /** Repositorio donde se publican las versiones. Tiene que ser público: se consulta sin iniciar sesión. */
-export const REPO = 'MarianoPruebas/pasos-ia';
+export const REPO = 'MarianoPruebas/stepnod-copilot';
 
 export interface Version { version: string; notas: string; url: string; sha256: string }
 
