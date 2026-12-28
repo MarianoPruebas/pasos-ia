@@ -3,8 +3,11 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { Orden, Paso, Plan, archivosComunes, bloqueos, dentro, enMarcha, enPausa, esDeHumano, leerPlan, ordenar, rutaPausa, terminado } from './nucleo';
-import { leerCopia } from './copias';
+import { Orden, Paso, Plan, REGLAS, archivosComunes, bloqueos, conCerrojo, dentro, enMarcha, enPausa, esDeHumano, guardarPlan, reiniciar, seApoyanEn, leerPlan, ordenar, rutaPausa, terminado } from './nucleo';
+import { deshacerArchivos, leerCopia, prepararDeshacer, recuperarArchivos, sePuedeDeshacer, sePuedeRecuperar } from './copias';
+import { Archivado, borrarArchivado, leerArchivado, leerHistorial, retomar } from './historial';
+import { exportar } from './exportar';
+import { Edicion, editar } from './edicion';
 import { actualizar, conectar, desconectar, estaActivo } from './proyecto';
 import { Version, buscarVersion, descargar } from './version';
 
@@ -41,16 +44,50 @@ function guiaMarkdown(p: Paso): string {
   return partes.join('\n\n');
 }
 
+const PLANTILLA = `<!-- Reglas para los planes de Claude en este proyecto. Escribe una por línea y guarda el archivo.
+Lo que está dentro de este comentario no cuenta. Ejemplos:
+
+- Las pruebas van siempre en un paso aparte.
+- Los pasos que tocan la base de datos los hago yo.
+- Ningún paso debe tocar más de cinco archivos.
+-->
+
+`;
+
+const CONTINUAR = 'Continúa el plan actual de Pasos IA: llama a la herramienta mcp__pasos__continuar_plan y sigue sus indicaciones.';
+
+interface Aviso { clave: string; texto: string; paso?: string; /** Claude está parado o te toca a ti. */ importante: boolean }
+
+/** Todo lo que merece un aviso en el estado actual del plan. La clave cambia cuando el motivo es nuevo. */
+function avisosDe(plan: Plan & { pasos: (Paso & { decidible: boolean; deHumano: boolean })[] }): Aviso[] {
+  const lista: Aviso[] = [];
+  for (const p of plan.pasos) {
+    const poner = (motivo: string, texto: string, importante = true) => lista.push({ clave: `${p.id}/${p.revision}/${motivo}`, texto: `${texto}: ${p.titulo}`, paso: p.id, importante });
+    if (p.esperando && p.decidible) poner('aprobar', 'Claude espera tu aprobación');
+    if (p.estado === 'en_desarrollo' && p.peticion) poner(`permiso/${p.peticion.archivos}`, `${p.ejecutor === 'sesion' ? 'Otra sesión de Claude' : 'Claude'} pide permiso para tocar otros archivos`);
+    if (p.estado === 'revision') poner(`revision/${p.ronda}`, 'Paso terminado, espera tu revisión');
+    if (p.estado === 'en_desarrollo' && p.guia) poner('guia', 'Tu guía está lista');
+    if (p.estado === 'hecho' && !p.deHumano && !p.revisar) poner('hecho', 'Paso terminado', false);
+  }
+  if (plan.pasos.every(terminado)) lista.push({ clave: `fin/${plan.pasos.map(p => p.revision)}`, texto: `Plan terminado: ${plan.titulo}`, importante: false });
+  return lista;
+}
+
 export function activate(ctx: vscode.ExtensionContext) {
   const dist = path.join(ctx.extensionPath, 'dist');
   const raiz = () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
   let panel: vscode.WebviewPanel | undefined;
   let anterior = '';
   let planVisto: string | undefined;
-  let avisado = '';
+  /** Avisos ya dados del plan actual. */
+  let avisados: { plan?: string; claves: Set<string> } = { claves: new Set() };
   let panelListo = false;
   /** Paso que hay que seleccionar en el diagrama cuando esté cargado. */
   let elegir: string | undefined;
+  /** Respuesta para el formulario de edición del diagrama. */
+  let respuesta: { n: number; error?: string } | undefined;
+  /** Plan del historial que muestra el diagrama en lugar del actual. */
+  let viendo: string | undefined;
 
   const barra = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 10);
   barra.command = 'pasos.abrir';
@@ -64,14 +101,21 @@ export function activate(ctx: vscode.ExtensionContext) {
     if (!plan) return { activo: true, pausa: enPausa(r) };
     return {
       activo: true, pausa: enPausa(r),
-      plan: { ...plan, pasos: plan.pasos.map(p => {
+      plan: mostrar(r, plan),
+    };
+  }
+
+  /** Un plan del historial se muestra igual, pero en él no se decide nada. */
+  function mostrar(r: string, plan: Plan, archivado = false) {
+    return { ...plan, pasos: plan.pasos.map(p => {
         const faltan = bloqueos(plan, p);
-        const decidible = p.estado === 'pendiente' && !faltan.length;
+        const decidible = !archivado && p.estado === 'pendiente' && !faltan.length;
         return {
-          ...p, faltan, decidible, deHumano: esDeHumano(p),
+          ...p, faltan, decidible, editable: !archivado && p.estado === 'pendiente', deHumano: esDeHumano(p),
           abribles: p.archivos.map(a => esArchivo(dentro(r, a))),
           // Dos trabajos a la vez sobre el mismo archivo se pisarían.
           choca: decidible ? plan.pasos.filter(o => o !== p && enMarcha(o) && archivosComunes(r, p, o).length).map(o => o.titulo) : [],
+          deshacible: !archivado && sePuedeDeshacer(r, plan, p), recuperable: !archivado && sePuedeRecuperar(r, plan, p), seApoyan: seApoyanEn(plan, p).map(o => o.titulo),
           peticion: p.peticion && { ...p.peticion, choca: plan.pasos.filter(o => o !== p && enMarcha(o)
             && archivosComunes(r, { ...p, archivos: p.peticion!.archivos }, o).length).map(o => o.titulo) },
           guia: p.guia && { ...p.guia, fragmentos: p.guia.fragmentos.map(f => {
@@ -79,17 +123,17 @@ export function activate(ctx: vscode.ExtensionContext) {
             return { ...f, abrible: !!abs, existe: !!abs && fs.existsSync(abs) };
           }) },
         };
-      }) },
-    };
+      }) };
   }
 
   async function intentar(f: () => unknown) {
     try { await f(); } catch (e) { void vscode.window.showErrorMessage(`Pasos IA: ${e instanceof Error ? e.message : String(e)}`); }
   }
 
-  function pasoActual(id: string): { r: string; plan: Plan; paso: Paso } {
+  /** Con "archivado", lo busca en ese plan del historial. */
+  function pasoActual(id: string, archivado?: string): { r: string; plan: Plan; paso: Paso } {
     const r = raiz();
-    const plan = r ? leerPlan(r) : undefined;
+    const plan = !r ? undefined : archivado ? leerArchivado(r, archivado)?.plan : leerPlan(r);
     const paso = plan?.pasos.find(p => p.id === id);
     if (!r || !plan || !paso) throw new Error('ese paso ya no existe.');
     return { r, plan, paso };
@@ -104,14 +148,16 @@ export function activate(ctx: vscode.ExtensionContext) {
   }
 
   /** Abre una pestaña nueva de Claude Code con el encargo escrito. El usuario tiene que enviarlo. */
-  async function abrirSesion(id: string) {
+  function abrirSesion(id: string) {
     const { paso } = pasoActual(id);
-    // Sin "&", "+", "%" ni "#": se perderían al pasar por la URL.
-    const encargo = `Toma el paso ${paso.id} del plan de Pasos IA: llama a la herramienta mcp__pasos__tomar_paso con el id ${paso.id} y sigue sus indicaciones.`;
+    return abrirClaude(`Toma el paso ${paso.id} del plan de Pasos IA: llama a la herramienta mcp__pasos__tomar_paso con el id ${paso.id} y sigue sus indicaciones.`, `para que empiece "${paso.titulo}"`);
+  }
+  async function abrirClaude(encargo: string, para: string) {
+    // El encargo no puede llevar "&", "+", "%" ni "#": se perderían al pasar por la URL.
     const abierta = !!vscode.extensions.getExtension('anthropic.claude-code')
       && await vscode.env.openExternal(vscode.Uri.from({ scheme: vscode.env.uriScheme, authority: 'anthropic.claude-code', path: '/open', query: `prompt=${encargo}` }));
     if (abierta) {
-      void vscode.window.showInformationMessage(`Pulsa Enter en la nueva pestaña de Claude para que empiece "${paso.titulo}".`);
+      void vscode.window.showInformationMessage(`Pulsa Enter en la nueva pestaña de Claude ${para}.`);
     } else {
       await vscode.env.clipboard.writeText(encargo);
       void vscode.window.showWarningMessage('No se pudo abrir Claude Code. El encargo está copiado: pégalo en una conversación nueva.');
@@ -119,7 +165,7 @@ export function activate(ctx: vscode.ExtensionContext) {
   }
 
   function fragmento(id: string, i: number) {
-    const { r, paso } = pasoActual(id);
+    const { r, paso } = pasoActual(id, viendo);
     const f = paso.guia?.fragmentos[i];
     if (!f) throw new Error('ese código ya no está disponible.');
     return { r, f };
@@ -141,10 +187,95 @@ export function activate(ctx: vscode.ExtensionContext) {
 
   /** Abre un archivo que el paso anuncia y que ya existe. */
   async function abrirArchivoPaso(id: string, i: number) {
-    const { r, paso } = pasoActual(id);
+    const { r, paso } = pasoActual(id, viendo);
     const abs = paso.archivos[i] === undefined ? undefined : dentro(r, paso.archivos[i]);
     if (!abs || !esArchivo(abs)) throw new Error('ese archivo no existe en el proyecto.');
     await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(abs), { viewColumn: vscode.ViewColumn.One, preview: false });
+  }
+
+  /** Los cambios sin guardar del editor se perderían, o volverían a escribirse encima. */
+  function sinGuardar(r: string, archivos: string[]) {
+    const rutas = new Set(archivos.map(a => path.join(r, a).toLowerCase()));
+    const abiertos = vscode.workspace.textDocuments.filter(d => d.isDirty && rutas.has(d.uri.fsPath.toLowerCase()));
+    if (abiertos.length) throw new Error(`tienes cambios sin guardar en ${abiertos.map(d => path.basename(d.uri.fsPath)).join(', ')}. Guárdalos o descártalos y vuelve a intentarlo.`);
+  }
+  const enumerar = (x: string[]) => x.slice(0, 12).map(a => `• ${a}`).join('\n') + (x.length > 12 ? `\n• y ${x.length - 12} más` : '');
+
+  /** Devuelve los archivos de un paso a como estaban y lo deja pendiente. */
+  async function deshacer(id: string, revision: number) {
+    const { r, plan, paso } = pasoActual(id);
+    if (paso.revision !== revision) return refrescar(true);
+    if (!sePuedeDeshacer(r, plan, paso)) throw new Error('de ese paso no hay copias con las que deshacerlo.');
+    const apoyados = seApoyanEn(plan, paso);
+    if (apoyados.length) throw new Error(`antes tienes que deshacer o reasignar lo que se apoya en él: ${apoyados.map(p => p.titulo).join(', ')}.`);
+    const d = prepararDeshacer(r, plan, paso);
+    sinGuardar(r, d.vuelven.map(c => c.archivo));
+    const partes = [d.vuelven.length ? `Volverán a como estaban antes del paso:\n${enumerar(d.vuelven.map(c => `${c.archivo}${c.tipo === 'nuevo' ? ' (se borrará)' : c.tipo === 'borrado' ? ' (se recuperará)' : ''}${c.anunciado ? '' : ', no anunciado'}`))}`
+      : 'No hay archivos que devolver. El paso quedará pendiente.'];
+    if (d.tocados.length) partes.push(`Estos cambiaron después de terminar el paso, y también se perdería ese cambio:\n${enumerar(d.tocados)}`);
+    if (d.sinCopia.length) partes.push(`De estos no hay copia y se quedarán como están:\n${enumerar(d.sinCopia)}`);
+    if (paso.estado === 'en_desarrollo') partes.push('Claude dejará de trabajar en este paso.');
+    partes.push('No se deshacen los commits ni lo que hicieran los comandos fuera de estos archivos. Podrás recuperar los cambios hasta que el paso vuelva a empezar.');
+    const conservar = 'Conservar los cambiados después';
+    const x = await vscode.window.showWarningMessage(`¿Deshacer "${paso.titulo}"?`, { modal: true, detail: partes.join('\n\n') },
+      d.tocados.length ? 'Deshacer todo' : 'Deshacer', ...(d.tocados.length ? [conservar] : []));
+    if (!x) return;
+    const archivos = d.vuelven.map(c => c.archivo).filter(a => x !== conservar || !d.tocados.includes(a));
+    sinGuardar(r, archivos);
+    conCerrojo(r, () => {
+      const hoy = leerPlan(r), p = hoy?.pasos.find(y => y.id === id);
+      if (!hoy || !p || hoy.id !== plan.id || p.revision !== paso.revision || p.estado !== paso.estado || p.ronda !== paso.ronda || seApoyanEn(hoy, p).length) {
+        throw new Error('el plan ha cambiado mientras decidías. Vuelve a intentarlo.');
+      }
+      // Lo que haya cambiado con el aviso abierto no salía en él.
+      const ahora = prepararDeshacer(r, hoy, p);
+      if (String(ahora.tocados) !== String(d.tocados) || String(ahora.vuelven.map(c => c.archivo)) !== String(d.vuelven.map(c => c.archivo))) {
+        throw new Error('algún archivo ha cambiado mientras decidías. Vuelve a intentarlo.');
+      }
+      deshacerArchivos(r, hoy, p, archivos);
+      reiniciar(p);
+      p.deshecho = true;
+      // Quien esperaba la aprobación de un paso que ahora vuelve a estar bloqueado debe enterarse.
+      for (const o of hoy.pasos) if (o.esperando && bloqueos(hoy, o).length) o.esperando = false;
+      guardarPlan(r, hoy);
+    });
+    refrescar(true);
+  }
+
+  async function recuperar(id: string, revision: number) {
+    const { r } = pasoActual(id);
+    conCerrojo(r, () => {
+      const { plan, paso } = pasoActual(id);
+      if (paso.revision !== revision || !sePuedeRecuperar(r, plan, paso)) throw new Error('los cambios de ese paso ya no se pueden recuperar.');
+      const previo = recuperarArchivos(r, plan, paso);
+      plan.pasos[plan.pasos.indexOf(paso)] = { ...previo, depende_de: paso.depende_de, motivos: paso.motivos, revision: paso.revision + 1, esperando: false }; // el orden pudo editarse después
+      guardarPlan(r, plan);
+    });
+    refrescar(true);
+  }
+
+  /** Cambia el plan. "n" identifica el formulario que espera la respuesta; sin él, los fallos se avisan aparte. */
+  async function editarPlan(e: Edicion, n?: number) {
+    const r = raiz();
+    if (!r) return;
+    if (e.tipo === 'quitar') {
+      const { paso } = pasoActual(e.id);
+      if (await vscode.window.showWarningMessage(`¿Quitar "${paso.titulo}" del plan?`, { modal: true, detail: 'Lo que iba después esperará a los pasos que iban antes. No se puede deshacer.' }, 'Quitar') !== 'Quitar') return;
+    }
+    let hecho: ReturnType<typeof editar>;
+    try { hecho = editar(r, e); } catch (x) {
+      if (n === undefined) throw x;
+      respuesta = { n, error: (x as Error).message };
+      return refrescar(true);
+    }
+    if (n !== undefined) respuesta = { n };
+    elegir = hecho.id;
+    refrescar(true);
+    if (!hecho.terminado) return;
+    const continuar = 'Abrir Claude';
+    if (await vscode.window.showInformationMessage('El plan ya había terminado, así que puede que Claude no vea el paso nuevo. Pídele "continúa el plan de Pasos IA" en su conversación o abre otra.', continuar) === continuar) {
+      await abrirClaude(CONTINUAR, 'para que continúe el plan');
+    }
   }
 
   // Una de las dos versiones de un archivo que cambió en un paso. "ronda" evita que VS Code reutilice la anterior.
@@ -158,7 +289,7 @@ export function activate(ctx: vscode.ExtensionContext) {
     },
   }));
   function lados(id: string, i: number) {
-    const { plan, paso } = pasoActual(id);
+    const { plan, paso } = pasoActual(id, viendo);
     const c = paso.cambios?.[i];
     if (!c?.visible) throw new Error('de ese archivo no hay una versión anterior con la que comparar.');
     const uri = (lado: Copia['lado']) => vscode.Uri.from({ scheme: 'pasos-copia', path: '/' + c.archivo, query: JSON.stringify({ plan: plan.id, paso: paso.id, lado, archivo: c.archivo, ronda: paso.ronda } satisfies Copia) });
@@ -169,7 +300,7 @@ export function activate(ctx: vscode.ExtensionContext) {
     await vscode.commands.executeCommand('vscode.diff', antes, despues, `${c.archivo} (${paso.titulo})`, { viewColumn: vscode.ViewColumn.One, preview: true });
   }
   async function verCambios(id: string) {
-    const { r, paso } = pasoActual(id);
+    const { r, paso } = pasoActual(id, viendo);
     const visibles = (paso.cambios ?? []).map((c, i) => ({ c, i })).filter(x => x.c.visible);
     if (visibles.length === 1) return verCambio(id, visibles[0].i);
     await vscode.commands.executeCommand('vscode.changes', `Cambios de "${paso.titulo}"`, visibles.map(({ c, i }) => {
@@ -184,14 +315,15 @@ export function activate(ctx: vscode.ExtensionContext) {
 
   ctx.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider('pasos-guia', {
     provideTextDocumentContent: uri => {
-      const { paso } = pasoActual(uri.query);
-      return paso.guia ? guiaMarkdown(paso) : 'Esta guía ya no está disponible.';
+      const { plan, paso: id } = JSON.parse(uri.query) as { plan: string; paso: string };
+      const r = raiz(), p = r ? [leerPlan(r), leerArchivado(r, plan)?.plan].find(x => x?.id === plan)?.pasos.find(x => x.id === id) : undefined;
+      return p?.guia ? guiaMarkdown(p) : 'Esta guía ya no está disponible.';
     },
   }));
   async function verGuia(id: string) {
-    const { plan, paso } = pasoActual(id);
+    const { plan, paso } = pasoActual(id, viendo);
     await vscode.commands.executeCommand('markdown.showPreview',
-      vscode.Uri.from({ scheme: 'pasos-guia', path: `/${plan.id}-${paso.revision}/Guía de ${paso.id}.md`, query: paso.id }));
+      vscode.Uri.from({ scheme: 'pasos-guia', path: `/${plan.id}-${paso.revision}/Guía de ${paso.id}.md`, query: JSON.stringify({ plan: plan.id, paso: paso.id }) }));
   }
 
   type PasoVisto = NonNullable<ReturnType<typeof vista>['plan']>['pasos'][number];
@@ -211,14 +343,34 @@ export function activate(ctx: vscode.ExtensionContext) {
       return item;
     },
   } });
+  const fecha = (iso: string) => new Date(iso).toLocaleDateString('es', { day: 'numeric', month: 'short', year: 'numeric' });
+  const planesLista = () => { const r = raiz(); try { return r ? leerHistorial(r) : []; } catch { return []; } };
+  const historial = vscode.window.createTreeView<Archivado>('pasos.historial', { treeDataProvider: {
+    onDidChangeTreeData: cambiaLista.event,
+    getChildren: a => a ? [] : planesLista(),
+    getTreeItem: ({ cuando, plan }) => {
+      const hechos = plan.pasos.filter(terminado).length, fin = hechos === plan.pasos.length;
+      const item = new vscode.TreeItem(plan.titulo);
+      item.id = plan.id;
+      item.description = `${fecha(cuando)}, ${fin ? 'terminado' : `${hechos} de ${plan.pasos.length}`}`;
+      item.tooltip = `${plan.titulo}: ${item.description}`;
+      item.iconPath = new vscode.ThemeIcon(fin ? 'check' : 'history');
+      item.contextValue = fin ? 'terminado' : 'incompleto';
+      item.command = { command: 'pasos.verPlan', title: 'Ver este plan', arguments: [plan.id] };
+      return item;
+    },
+  } });
+  ctx.subscriptions.push(historial);
+
   // Al pulsar el icono se abre también el diagrama. Al arrancar no: VS Code restaura la vista que quedó abierta.
   const inicio = Date.now();
   ctx.subscriptions.push(cambiaLista, lista, lista.onDidChangeVisibility(e => {
     if (e.visible && Date.now() - inicio > 3000 && pasosLista().length) abrir();
   }));
 
-  function abrir(id?: unknown) {
+  function abrir(id?: unknown, plan?: string) {
     if (typeof id === 'string') elegir = id;
+    viendo = plan;
     if (panel) {
       panel.reveal(undefined, true);
       return refrescar(true);
@@ -235,10 +387,17 @@ export function activate(ctx: vscode.ExtensionContext) {
       if (m.tipo === 'listo') { panelListo = true; refrescar(true); }
       if (m.tipo === 'activar') void vscode.commands.executeCommand('pasos.activar');
       if (m.tipo === 'orden') void intentar(() => mandar(m.orden));
+      if (m.tipo === 'editar') void intentar(() => editarPlan(m.edicion, m.n));
       if (m.tipo === 'abrirSesion') void intentar(() => abrirSesion(m.id));
       if (m.tipo === 'verGuia') void intentar(() => verGuia(m.id));
       if (m.tipo === 'copiar') void intentar(() => copiar(m.id, m.i));
       if (m.tipo === 'abrirArchivoPaso') void intentar(() => abrirArchivoPaso(m.id, m.i));
+      if (m.tipo === 'deshacer') void intentar(() => deshacer(m.id, m.revision));
+      if (m.tipo === 'recuperar') void intentar(() => recuperar(m.id, m.revision));
+      if (m.tipo === 'exportar') void intentar(() => exportarPlan(viendo));
+      if (m.tipo === 'volver') abrir();
+      if (m.tipo === 'retomarPlan') void intentar(() => retomarPlan(m.plan));
+      if (m.tipo === 'borrarPlan') void intentar(() => borrarPlan(m.plan));
       if (m.tipo === 'verCambio') void intentar(() => verCambio(m.id, m.i));
       if (m.tipo === 'verCambios') void intentar(() => verCambios(m.id));
       if (m.tipo === 'preferencias') void intentar(() => guardarPrefs(m.prefs));
@@ -248,6 +407,32 @@ export function activate(ctx: vscode.ExtensionContext) {
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${w.cspSource}; script-src 'nonce-${nonce}'">
 <link rel="stylesheet" href="${uri('panel.css')}"></head>
 <body><div id="app"></div><script nonce="${nonce}" src="${uri('panel.js')}"></script></body></html>`;
+  }
+
+  /** Lo que se manda al diagrama: el plan actual o el del historial que el usuario haya abierto. */
+  function paraPanel(v: ReturnType<typeof vista>) {
+    const r = raiz(), a = r && viendo ? leerArchivado(r, viendo) : undefined;
+    if (!r || !a) { viendo = undefined; return v; }
+    return { ...v, plan: mostrar(r, a.plan, true), archivado: { fecha: fecha(a.cuando), terminado: a.plan.pasos.every(terminado), hayActual: !!v.plan } };
+  }
+
+  function avisar(plan: Parameters<typeof avisosDe>[0]) {
+    const lista = avisosDe(plan);
+    // Al abrir VS Code o cambiar de plan, lo que terminó antes no es noticia.
+    const otro = avisados.plan !== plan.id;
+    if (otro) avisados = { plan: plan.id, claves: new Set(lista.filter(a => !a.importante).map(a => a.clave)) };
+    let nuevos = lista.filter(a => !avisados.claves.has(a.clave));
+    for (const a of nuevos) avisados.claves.add(a.clave);
+    const cuales = vscode.workspace.getConfiguration('pasos').get<string>('avisos', 'todos');
+    if (cuales === 'ninguno' || (panel?.visible && !viendo)) return; // ya lo está viendo
+    if (cuales === 'importantes') nuevos = nuevos.filter(a => a.importante);
+    // El final del plan ya dice que su último paso terminó.
+    if (nuevos.some(a => !a.paso)) nuevos = nuevos.filter(a => a.importante || !a.paso);
+    for (const a of nuevos) {
+      void vscode.window.showInformationMessage(a.texto, ...(a.paso ? ['Ver paso'] : ['Ver plan', 'Exportar'])).then(x => {
+        if (x === 'Exportar') void intentar(() => exportarPlan()); else if (x) abrir(a.paso);
+      });
+    }
   }
 
   function refrescar(forzar = false) {
@@ -263,8 +448,8 @@ export function activate(ctx: vscode.ExtensionContext) {
     const inicial = anterior === '';
     anterior = json;
     if (panel && panelListo) {
-      void panel.webview.postMessage({ ...v, elegir, prefs: ctx.globalState.get('vista') });
-      elegir = undefined;
+      void panel.webview.postMessage({ ...paraPanel(v), elegir, respuesta, prefs: ctx.globalState.get('vista') });
+      elegir = respuesta = undefined;
     }
     cambiaLista.fire();
     lista.description = v.plan ? `${v.plan.pasos.filter(terminado).length} de ${v.plan.pasos.length}` : undefined;
@@ -287,12 +472,49 @@ export function activate(ctx: vscode.ExtensionContext) {
       planVisto = v.plan.id;
       if (!inicial) abrir();
     }
-    const clave = espera && v.plan ? `${v.plan.id}/${espera.id}/${espera.revision}/${que}/${espera.ronda ?? 0}/${espera.peticion?.archivos ?? ''}` : '';
-    if (espera && clave !== avisado && !panel?.visible) {
-      void vscode.window.showInformationMessage(espera.estado === 'revision' ? `Paso terminado, espera tu revisión: ${espera.titulo}`
-        : espera.peticion ? `Claude pide permiso para tocar otros archivos: ${espera.titulo}` : `Claude espera tu aprobación: ${espera.titulo}`, 'Ver paso').then(x => { if (x) abrir(espera.id); });
-    }
-    if (clave) avisado = clave;
+    if (v.plan) avisar(v.plan);
+  }
+
+  /** Abre el documento sin guardar: el usuario decide si lo guarda, dónde, o si solo lo copia. */
+  async function exportarPlan(id?: string) {
+    const r = raiz(), plan = !r ? undefined : id ? leerArchivado(r, id)?.plan : leerPlan(r);
+    if (!plan) throw new Error('todavía no hay ningún plan que exportar.');
+    const doc = await vscode.workspace.openTextDocument({ language: 'markdown', content: exportar(plan) });
+    await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.One, preview: false });
+  }
+
+  async function abrirReglas(r: string) {
+    const uri = vscode.Uri.file(path.join(r, REGLAS)), existe = fs.existsSync(uri.fsPath);
+    const doc = await vscode.workspace.openTextDocument(existe ? uri : uri.with({ scheme: 'untitled' }));
+    const editor = await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.One, preview: false });
+    if (!existe && !doc.getText()) await editor.edit(e => e.insert(new vscode.Position(0, 0), PLANTILLA));
+  }
+
+  async function retomarPlan(id: string) {
+    const r = raiz(), a = r ? leerArchivado(r, id) : undefined;
+    if (!r || !a) throw new Error('ese plan ya no está en el historial.');
+    const hoy = leerPlan(r), aMedias = hoy?.pasos.filter(enMarcha) ?? [];
+    const detalle = [
+      hoy ? `"${hoy.titulo}" pasará al historial.` : '',
+      aMedias.length ? `Claude dejará de trabajar en: ${aMedias.map(p => p.titulo).join(', ')}.` : '',
+      'Los archivos del proyecto no cambian. Los pasos que quedaron a medias vuelven a estar pendientes.',
+      'Se abrirá una pestaña de Claude para continuarlo.',
+    ].filter(Boolean).join('\n\n');
+    if (await vscode.window.showWarningMessage(`¿Retomar "${a.plan.titulo}"?`, { modal: true, detail: detalle }, 'Retomar') !== 'Retomar') return;
+    if (leerPlan(r)?.id !== hoy?.id) throw new Error('el plan actual ha cambiado mientras decidías. Vuelve a intentarlo.');
+    const plan = retomar(r, id);
+    planVisto = plan.id;
+    abrir();
+    await abrirClaude(CONTINUAR, `para que continúe "${plan.titulo}"`);
+  }
+  async function borrarPlan(id: string) {
+    const r = raiz(), a = r ? leerArchivado(r, id) : undefined;
+    if (!r || !a) throw new Error('ese plan ya no está en el historial.');
+    if (await vscode.window.showWarningMessage(`¿Borrar "${a.plan.titulo}" del historial?`, {
+      modal: true, detail: 'También se borran sus copias de archivos. Los archivos del proyecto no cambian. No se puede deshacer.',
+    }, 'Borrar') !== 'Borrar') return;
+    borrarArchivado(r, id);
+    refrescar(true);
   }
 
   const comando = (id: string, f: (r: string, arg?: unknown) => unknown) =>
@@ -304,6 +526,13 @@ export function activate(ctx: vscode.ExtensionContext) {
     }));
 
   comando('pasos.abrir', (_, id) => abrir(id));
+  // Desde la lista llega el identificador; desde su menú, el plan entero.
+  const deLista = (x: unknown) => typeof x === 'string' ? x : (x as Archivado).plan.id;
+  comando('pasos.exportar', (_, x) => exportarPlan(x === undefined ? undefined : deLista(x)));
+  comando('pasos.reglas', abrirReglas);
+  comando('pasos.verPlan', (_, x) => abrir(undefined, deLista(x)));
+  comando('pasos.retomarPlan', (_, x) => retomarPlan(deLista(x)));
+  comando('pasos.borrarPlan', (_, x) => borrarPlan(deLista(x)));
   comando('pasos.activar', async r => {
     const hayNode = await new Promise<boolean>(ok => execFile('node', ['--version'], e => ok(!e)));
     if (!hayNode) throw new Error('hace falta Node.js 18 o posterior. Instálalo desde nodejs.org y reinicia VS Code.');
@@ -322,7 +551,7 @@ export function activate(ctx: vscode.ExtensionContext) {
   });
   comando('pasos.desactivar', async r => {
     const si = await vscode.window.showWarningMessage('¿Desactivar Pasos IA en este proyecto?', {
-      modal: true, detail: 'Se borrará el plan actual y Claude podrá editar sin tu aprobación por pasos.',
+      modal: true, detail: 'Se borrarán el plan actual, el historial y las copias de archivos. Claude podrá editar sin tu aprobación por pasos.',
     }, 'Desactivar');
     if (si) desconectar(r);
   });
@@ -377,5 +606,5 @@ export function activate(ctx: vscode.ExtensionContext) {
   const reloj = setInterval(refrescar, 500);
   ctx.subscriptions.push({ dispose: () => clearInterval(reloj) });
 
-  return { vista, mandar, abrirSesion, abrirFragmento, abrirArchivoPaso, verCambio, verCambios, verGuia, buscarSiToca, lista: () => pasosLista().map(p => [p.titulo, resumir(p, p.faltan.length > 0)[1]]), panelAbierto: () => !!panel };
+  return { planes: () => planesLista().map(a => [a.plan.id, a.plan.titulo]), paraPanel: () => paraPanel(vista()), vista, mandar, editarPlan, abrirSesion, abrirFragmento, abrirArchivoPaso, verCambio, verCambios, deshacer, recuperar, verGuia, buscarSiToca, lista: () => pasosLista().map(p => [p.titulo, resumir(p, p.faltan.length > 0)[1]]), panelAbierto: () => !!panel };
 }

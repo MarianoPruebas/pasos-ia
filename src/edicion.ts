@@ -1,0 +1,200 @@
+// Cambios que el usuario hace en el plan desde el diagrama. Solo afectan a pasos sin empezar.
+import type { Paso, Plan } from './nucleo.ts';
+import { archivosComunes, bloqueos, conCerrojo, dentro, guardarPlan, leerPlan, terminado } from './nucleo.ts';
+
+export interface Textos { titulo: string; descripcion: string; comprobacion: string; archivos: string[] }
+export type Edicion = { plan: string; /** Las que veía el usuario. */ revisiones: Record<string, number> } & (
+  | { tipo: 'modificar'; id: string; datos: Textos; depende_de: string[] }
+  | { tipo: 'anadir'; datos: Textos; depende_de: string[]; antes_de: string[] }
+  | { tipo: 'dividir'; id: string; partes: [Textos, Textos]; /** La segunda parte espera a la primera. */ seguidas: boolean }
+  | { tipo: 'unir'; id: string; con: string; datos: Textos }
+  | { tipo: 'adelantar'; id: string; /** Paso que ahora irá después. */ a: string }
+  | { tipo: 'quitar'; id: string }
+);
+
+/** Los antecesores de cada paso; undefined si hay un ciclo. */
+export function antecesores(pasos: Paso[]): Map<string, Set<string>> | undefined {
+  const antes = new Map<string, Set<string>>();
+  while (antes.size < pasos.length) {
+    const listos = pasos.filter(p => !antes.has(p.id) && p.depende_de.every(d => antes.has(d)));
+    if (!listos.length) return undefined;
+    for (const p of listos) antes.set(p.id, new Set(p.depende_de.flatMap(d => [d, ...antes.get(d)!])));
+  }
+  return antes;
+}
+
+/** Pasos sin orden entre sí, que podrían hacerse a la vez, y anuncian los mismos archivos. */
+export function choques(raiz: string, pasos: Paso[], antes: Map<string, Set<string>>): { p: Paso; q: Paso; archivos: string[] }[] {
+  return pasos.flatMap((p, i) => pasos.slice(i + 1).flatMap(q => {
+    if (terminado(p) || terminado(q) || antes.get(p.id)!.has(q.id) || antes.get(q.id)!.has(p.id)) return [];
+    const archivos = archivosComunes(raiz, p, q);
+    return archivos.length ? [{ p, q, archivos }] : [];
+  }));
+}
+
+const ELEGIDO = 'orden elegido por el usuario';
+
+function limpiar(raiz: string, t: Textos): Textos {
+  const s = (x: unknown) => typeof x === 'string' ? x.trim() : '';
+  const r = { titulo: s(t?.titulo).replace(/\s+/g, ' '), descripcion: s(t?.descripcion), comprobacion: s(t?.comprobacion), archivos: [...new Set((t?.archivos ?? []).map(s).filter(Boolean))] };
+  if (!r.titulo || !r.descripcion) throw new Error('Cada paso necesita un título y una descripción.');
+  for (const a of r.archivos) if (!dentro(raiz, a)) throw new Error(`"${a}" no es un archivo de este proyecto.`);
+  return r;
+}
+
+/** Pone los textos. Lo que el usuario deje en blanco tendrá que completarlo Claude. */
+function escribir(p: Paso, t: Textos, nuevo = false) {
+  const faltan = !t.comprobacion || (!t.archivos.length && (nuevo || p.archivos.length > 0 || !!p.porCompletar));
+  Object.assign(p, t);
+  if (!t.comprobacion) delete p.comprobacion;
+  if (faltan) p.porCompletar = true; else delete p.porCompletar;
+}
+
+function esperarA(p: Paso, ids: string[], motivo = ELEGIDO, motivos: Record<string, string> = {}) {
+  p.motivos ??= {};
+  for (const id of ids) if (id !== p.id && !p.depende_de.includes(id)) { p.depende_de.push(id); p.motivos[id] = motivos[id] ?? motivo; }
+}
+function noEsperarA(p: Paso, id: string) {
+  p.depende_de = p.depende_de.filter(d => d !== id);
+  if (p.motivos) delete p.motivos[id];
+}
+
+function crear(plan: Plan, t: Textos): Paso {
+  const base = t.titulo.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40).replace(/^-|-$/g, '') || 'paso';
+  const usados = new Set([...plan.pasos.map(p => p.id), ...plan.retirados ?? []]);
+  let id = base;
+  for (let i = 2; usados.has(id); i++) id = `${base}-${i}`;
+  const p: Paso = { id, titulo: '', descripcion: '', archivos: [], depende_de: [], motivos: {}, estado: 'pendiente', revision: 1, esperando: false };
+  escribir(p, t, true);
+  return p;
+}
+
+function retirar(plan: Plan, p: Paso) {
+  plan.pasos.splice(plan.pasos.indexOf(p), 1);
+  (plan.retirados ??= []).push(p.id);
+}
+
+/** Aplica el cambio y lo anota para contárselo a Claude. Falla sin tocar nada si el resultado no es válido. */
+export function editar(raiz: string, e: Edicion): { id: string; /** El plan ya había terminado: puede que Claude no esté atento. */ terminado: boolean } {
+  return conCerrojo(raiz, () => {
+    const plan = leerPlan(raiz);
+    if (!plan || plan.id !== e.plan) throw new Error('Este plan ya no es el actual.');
+    const estabaTerminado = plan.pasos.every(terminado);
+    const claves = (pasos: Paso[]) => { const a = antecesores(pasos); return new Set(a ? choques(raiz, pasos, a).map(c => `${c.p.id}|${c.q.id}`) : []); };
+    const previos = claves(plan.pasos);
+    const buscar = (id: string) => {
+      const p = plan.pasos.find(x => x.id === id);
+      if (!p) throw new Error('Ese paso ya no existe.');
+      return p;
+    };
+    const editable = (id: string) => {
+      const p = buscar(id);
+      if (p.estado !== 'pendiente') throw new Error(`"${p.titulo}" ya no se puede editar: solo se cambian los pasos sin empezar.`);
+      if (p.revision !== e.revisiones[id]) throw new Error(`"${p.titulo}" ha cambiado mientras lo editabas. Copia lo que quieras conservar, descarta la edición y vuelve a empezar.`);
+      return p;
+    };
+    let foco: Paso, nota: string;
+    switch (e.tipo) {
+      case 'modificar': {
+        foco = editable(e.id);
+        escribir(foco, limpiar(raiz, e.datos));
+        e.depende_de.forEach(buscar);
+        for (const d of [...foco.depende_de]) if (!e.depende_de.includes(d)) noEsperarA(foco, d);
+        esperarA(foco, e.depende_de);
+        nota = `Ha modificado "${foco.id}".`;
+        break;
+      }
+      case 'anadir': {
+        const despues = e.antes_de.map(editable);
+        foco = crear(plan, limpiar(raiz, e.datos));
+        foco.anadido = true;
+        esperarA(foco, e.depende_de.map(d => buscar(d).id));
+        for (const p of despues) esperarA(p, [foco.id]);
+        const ultima = Math.max(-1, ...foco.depende_de.map(d => plan.pasos.findIndex(p => p.id === d)));
+        plan.pasos.splice(ultima < 0 ? despues.length ? plan.pasos.indexOf(despues[0]) : plan.pasos.length : ultima + 1, 0, foco);
+        nota = `Ha añadido "${foco.id}".`;
+        break;
+      }
+      case 'dividir': {
+        foco = editable(e.id);
+        const [una, otra] = e.partes.map(t => limpiar(raiz, t));
+        const segunda = crear(plan, otra);
+        esperarA(segunda, foco.depende_de, ELEGIDO, foco.motivos);
+        for (const p of plan.pasos) if (p.depende_de.includes(foco.id)) {
+          // Lo que esperaba al paso entero espera ahora a las dos partes.
+          esperarA(p, [segunda.id], p.motivos?.[foco.id]);
+          if (e.seguidas) noEsperarA(p, foco.id);
+        }
+        if (e.seguidas) esperarA(segunda, [foco.id], 'es la continuación de ese paso');
+        if (foco.sugerido) segunda.sugerido = foco.sugerido;
+        if (foco.anadido) segunda.anadido = true;
+        escribir(foco, una, true);
+        delete foco.deshecho;
+        plan.pasos.splice(plan.pasos.indexOf(foco) + 1, 0, segunda);
+        nota = `Ha dividido "${foco.id}" en dos: "${foco.id}" y "${segunda.id}".`;
+        break;
+      }
+      case 'unir': {
+        foco = editable(e.id);
+        const otro = editable(e.con);
+        if (otro === foco) throw new Error('Elige otro paso.');
+        if (!foco.archivos.length) foco.archivos = otro.archivos;
+        if (otro.porCompletar) foco.porCompletar = true;
+        escribir(foco, limpiar(raiz, e.datos));
+        esperarA(foco, otro.depende_de, ELEGIDO, otro.motivos);
+        noEsperarA(foco, otro.id);
+        for (const p of plan.pasos) if (p !== foco && p.depende_de.includes(otro.id)) {
+          esperarA(p, [foco.id], p.motivos?.[otro.id]);
+          noEsperarA(p, otro.id);
+        }
+        if (foco.sugerido !== otro.sugerido) delete foco.sugerido;
+        if (!otro.anadido) delete foco.anadido;
+        delete foco.deshecho;
+        retirar(plan, otro);
+        nota = `Ha unido "${otro.id}" con "${foco.id}". "${otro.id}" ya no existe.`;
+        break;
+      }
+      case 'adelantar': {
+        foco = editable(e.id);
+        const otro = editable(e.a);
+        if (!foco.depende_de.includes(otro.id)) throw new Error(`"${foco.titulo}" ya no va justo después de "${otro.titulo}".`);
+        // Lo que esperaba al paso adelantado sigue yendo después de los dos.
+        for (const p of plan.pasos) if (p !== otro && p.depende_de.includes(foco.id)) esperarA(p, [otro.id]);
+        noEsperarA(foco, otro.id);
+        esperarA(foco, otro.depende_de, ELEGIDO, otro.motivos);
+        esperarA(otro, [foco.id]);
+        plan.pasos.splice(plan.pasos.indexOf(foco), 1);
+        plan.pasos.splice(plan.pasos.indexOf(otro), 0, foco);
+        nota = `Ha puesto "${foco.id}" antes de "${otro.id}".`;
+        break;
+      }
+      case 'quitar': {
+        foco = editable(e.id);
+        if (!foco.anadido) throw new Error('Solo se quitan los pasos que añadiste tú. Los de Claude puedes omitirlos.');
+        for (const p of plan.pasos) if (p.depende_de.includes(foco.id)) {
+          esperarA(p, foco.depende_de);
+          noEsperarA(p, foco.id);
+        }
+        retirar(plan, foco);
+        nota = `Ha quitado "${foco.id}".`;
+        break;
+      }
+      default: throw new Error('Edición desconocida.');
+    }
+    if (!plan.pasos.length) throw new Error('El plan necesita al menos un paso.');
+    const antes = antecesores(plan.pasos);
+    if (!antes) throw new Error('Con ese orden, unos pasos esperarían a otros en círculo y ninguno podría empezar.');
+    const nuevos = choques(raiz, plan.pasos, antes).filter(c => !previos.has(`${c.p.id}|${c.q.id}`));
+    if (nuevos.length) {
+      const { p, q, archivos } = nuevos[0];
+      throw new Error(`"${p.titulo}" y "${q.titulo}" podrían hacerse a la vez y los dos tocan ${archivos.join(', ')}. Haz que uno espere al otro o quita el archivo de uno de los dos.`);
+    }
+    foco.revision++;
+    // Quien espere la aprobación de un paso que ya no se puede aprobar debe enterarse.
+    for (const p of plan.pasos) if (p.esperando && (p.porCompletar || bloqueos(plan, p).length)) p.esperando = false;
+    (plan.ediciones ??= []).push(nota);
+    plan.editado = true;
+    guardarPlan(raiz, plan);
+    return { id: plan.pasos.includes(foco) ? foco.id : plan.pasos[0].id, terminado: estabaTerminado };
+  });
+}

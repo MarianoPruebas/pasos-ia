@@ -1,7 +1,7 @@
 // Hook PreToolUse: una sesión solo edita el proyecto o ejecuta comandos si tiene un paso aprobado.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { CARPETA, anunciado, enPausa, leerPlan, pasoDeSesion } from './nucleo';
+import { CARPETA, REGLAS, anunciado, enPausa, leerPlan, pasoDeSesion } from './nucleo';
 import { guardarCopia } from './copias';
 
 const RAIZ = path.resolve(__dirname, '..', '..');
@@ -14,7 +14,7 @@ function motivoDeBloqueo(e: Entrada): string | undefined {
     const rel = path.relative(RAIZ, path.resolve(e.cwd ?? RAIZ, archivo));
     if (rel.split(path.sep)[0] === '..' || path.isAbsolute(rel)) return undefined; // fuera del proyecto
     const n = rel.split(path.sep).join('/').toLowerCase();
-    if (n.split('/')[0] === CARPETA || n === '.claude/settings.local.json') {
+    if (n.split('/')[0] === CARPETA || n === '.claude/settings.local.json' || n === REGLAS) {
       return 'Ese archivo pertenece al control de Pasos IA y solo lo cambia el usuario.';
     }
   } else if (typeof t.command === 'string' && /\.pasos\b|settings\.local\.json/i.test(t.command)) {

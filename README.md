@@ -30,9 +30,59 @@ Al aceptar un paso puedes escribir **indicaciones** para quien lo haga y elegir 
 
 Si lo revisas, al acabar verás el resumen, qué dio la comprobación según Claude y los archivos cambiados. Pulsa uno para ver la diferencia. Después elige **Dar por bueno** o **Pedir correcciones**. Los pasos que dependen de él esperan a tu respuesta.
 
+### Deshacer un paso
+
+En el detalle de un paso empezado o terminado, pulsa **Deshacer paso...** para devolver sus archivos a como estaban antes. Verás la lista completa antes de confirmar, y un aviso si alguno cambió después. El paso queda pendiente, y con **Recuperar los cambios** puedes dar marcha atrás hasta que vuelva a empezar.
+
+- Si otros pasos ya se apoyan en él, hay que deshacer primero esos.
+- No deshace commits, ni lo que hicieran los comandos fuera de esos archivos, como instalar programas o cambiar una base de datos.
+- No está disponible en los pasos que haces tú.
+
+### Cambiar el plan
+
+Puedes cambiar los pasos sin empezar desde el botón **▾** de su caja o desde su detalle:
+
+- **Editar paso...** cambia el título, la descripción, la comprobación, los archivos y a qué pasos espera.
+- **Dividir en dos...** reparte el paso entre dos cajas, seguidas o independientes.
+- **Unir con otro...** junta dos pasos en uno.
+- **Poner antes de...** intercambia el orden con el paso anterior, si tampoco ha empezado.
+- **Añadir un paso después...**, o **Añadir paso** bajo el diagrama, crea uno tuyo. Los que añades tú se pueden quitar; los de Claude, omitir.
+
+Si dejas en blanco la comprobación o los archivos de un paso nuevo, Claude los completa antes de pedirte que lo apruebes. Pasos IA rechaza los cambios que dejarían pasos esperándose en círculo, o dos pasos simultáneos sobre el mismo archivo.
+
+Claude recibe tus cambios en su siguiente llamada a Pasos IA, no al instante. Si el plan ya había terminado, pídele "continúa el plan de Pasos IA".
+
 ### Archivos no anunciados
 
 Durante un paso, Claude solo puede editar los archivos que anunció. Si necesita otro, te pide permiso en el diagrama. Los comandos no se pueden limitar así: si uno cambia un archivo no anunciado, lo verás marcado en la revisión, siempre que el proyecto use Git.
+
+### Planes anteriores
+
+Cuando Claude presenta un plan nuevo, el anterior se guarda en **Planes anteriores**, en la barra lateral de Pasos IA. Pulsa uno para ver su diagrama, sus resultados y sus cambios, sin poder modificarlo.
+
+- **Retomar...** lo convierte otra vez en el plan actual y abre una pestaña de Claude para continuarlo. No cambia los archivos del proyecto. Los pasos que quedaron a medias vuelven a estar pendientes.
+- **Borrar...** lo quita del historial junto con sus copias.
+- Se guardan los 20 últimos, solo en tu equipo.
+- Para deshacer un paso de un plan anterior, retómalo antes. Los planes terminados no se pueden retomar.
+
+También puedes continuar el plan actual en otra conversación: pídele a Claude "continúa el plan de Pasos IA".
+
+### Avisos
+
+Si el diagrama no está a la vista, Pasos IA te avisa dentro de VS Code cuando algo te espera (una aprobación, un permiso, una revisión o una guía lista) y cuando termina un paso o el plan. Con el ajuste `pasos.avisos` puedes dejar solo los importantes o quitarlos todos.
+
+### Exportar el plan
+
+Pulsa **Exportar** en el diagrama para abrir el plan como documento Markdown, con el diagrama, quién hizo cada paso, el resultado y los archivos cambiados. Guárdalo o copia el texto, por ejemplo en una pull request. No incluye tus indicaciones ni las correcciones que pediste. También funciona con los planes anteriores.
+
+### Reglas del proyecto
+
+Ejecuta **Pasos IA: Reglas de este proyecto** y escribe una regla por línea, por ejemplo "Los pasos que tocan la base de datos los hago yo". Claude las recibe antes de presentar un plan. Si una regla dice quién hace un paso, esa opción aparece ya elegida al aceptarlo; decides tú.
+
+- Se guardan en `.pasos-reglas.md`, en la raíz del proyecto. Súbelo a Git si quieres compartirlas.
+- Los cambios valen para el siguiente plan, no para el que ya está en marcha.
+- Claude no puede modificarlas.
+- Son instrucciones para Claude: Pasos IA comprueba que las haya leído, no que cada plan las cumpla.
 
 ### Moverse por el diagrama
 
@@ -55,7 +105,7 @@ Claude recibe estos criterios antes de crear el plan:
 - **Un buen paso** tiene un solo resultado, se puede comprobar por sí mismo, deja el proyecto funcionando y se revisa de una vez.
 - **Dos pasos son independientes** si ninguno necesita el resultado del otro, no tocan los mismos archivos ni recursos comunes, y el contrato entre ambos ya está fijado.
 
-Cada caja muestra cómo se comprueba el paso, y en su detalle verás por qué depende de otros. El plan se rechaza si falta alguno de esos datos o si dos pasos sin orden entre sí anuncian el mismo archivo. Lo demás es criterio de Claude: si un corte no te convence, usa **Pedir cambios**.
+Cada caja muestra cómo se comprueba el paso, y en su detalle verás por qué depende de otros. El plan se rechaza si falta alguno de esos datos o si dos pasos sin orden entre sí anuncian el mismo archivo. Lo demás es criterio de Claude: si un corte no te convence, usa **Pedir cambios** o [cámbialo tú](#cambiar-el-plan).
 
 ### Quién hace cada paso
 
@@ -74,7 +124,8 @@ Para un cambio rápido sin plan, usa **Pasos IA: Pausar o reanudar el control**.
 
 - `.mcp.json`: añade el servidor local `pasos`.
 - `.claude/settings.local.json`: permite ese servidor y añade un hook que bloquea ediciones y comandos a las sesiones sin un paso aprobado.
-- `.pasos/`: guarda el plan, tus decisiones y copias de los archivos de cada paso, para mostrarte los cambios. Las copias se borran al crear otro plan. Git ignora toda la carpeta.
+- `.pasos/`: guarda el plan, tus decisiones y copias de los archivos de cada paso, para mostrarte los cambios. También los 20 últimos planes, con sus copias. Git ignora toda la carpeta.
+- `.pasos-reglas.md`: solo si escribes reglas. Al desactivar Pasos IA no se borra.
 
 Cada persona debe activar Pasos IA en su copia del proyecto. Si no todo el equipo lo usa, no subas a Git la entrada `pasos` de `.mcp.json`.
 
@@ -84,7 +135,7 @@ Cada persona debe activar Pasos IA en su copia del proyecto. Si no todo el equip
 - Si dos pasos avanzan a la vez, un cambio hecho con un comando puede aparecer en el paso equivocado.
 - La revisión no muestra las diferencias de archivos de más de 5 MB ni de los que ya tenían cambios sin confirmar en Git y se modificaron con un comando.
 - El hook cubre las herramientas de edición y de terminal de Claude Code, no las de otros servidores MCP.
-- Hay un solo plan por proyecto. Las demás sesiones deben tomar pasos de ese plan, no crear otro.
+- Hay un solo plan activo por proyecto. Las demás sesiones deben tomar pasos de ese plan, no crear otro.
 - Todas las sesiones trabajan sobre la misma carpeta. El control de archivos compartidos solo conoce los que Claude anuncia.
 - Cada sesión consume uso de tu cuenta de Claude.
 - En ventanas con varias carpetas solo se usa la primera.

@@ -2,7 +2,7 @@
   "name": "pasos-ia",
   "displayName": "Pasos IA",
   "description": "Muestra el plan de Claude Code como un diagrama y te deja aprobar cada paso y elegir quién lo hace: el agente, otra sesión o tú.",
-  "version": "0.8.0",
+  "version": "0.12.0",
   "publisher": "local",
   "private": true,
   "license": "UNLICENSED",
@@ -48,6 +48,31 @@
         "command": "pasos.actualizar",
         "title": "Buscar actualizaciones",
         "category": "Pasos IA"
+      },
+      {
+        "command": "pasos.verPlan",
+        "title": "Ver plan",
+        "category": "Pasos IA"
+      },
+      {
+        "command": "pasos.retomarPlan",
+        "title": "Retomar...",
+        "category": "Pasos IA"
+      },
+      {
+        "command": "pasos.borrarPlan",
+        "title": "Borrar...",
+        "category": "Pasos IA"
+      },
+      {
+        "command": "pasos.exportar",
+        "title": "Exportar plan a Markdown",
+        "category": "Pasos IA"
+      },
+      {
+        "command": "pasos.reglas",
+        "title": "Reglas de este proyecto",
+        "category": "Pasos IA"
       }
     ],
     "configuration": {
@@ -58,6 +83,22 @@
           "default": true,
           "scope": "application",
           "description": "Busca versiones nuevas de Pasos IA en GitHub cada 6 horas. Nunca las instala sin preguntarte."
+        },
+        "pasos.avisos": {
+          "type": "string",
+          "enum": [
+            "todos",
+            "importantes",
+            "ninguno"
+          ],
+          "enumDescriptions": [
+            "Cuando algo te espera y cuando termina un paso o el plan",
+            "Solo cuando algo te espera",
+            "Sin avisos. La barra de estado sigue indicando lo que te espera"
+          ],
+          "default": "todos",
+          "scope": "window",
+          "description": "Qué avisos muestra Pasos IA cuando el diagrama no está a la vista."
         }
       }
     },
@@ -76,6 +117,13 @@
           "id": "pasos.lista",
           "name": "Plan",
           "icon": "media/icono.svg"
+        },
+        {
+          "id": "pasos.historial",
+          "name": "Planes anteriores",
+          "icon": "media/icono.svg",
+          "when": "pasos.activo",
+          "visibility": "collapsed"
         }
       ]
     },
@@ -94,6 +142,10 @@
         "view": "pasos.lista",
         "when": "pasos.activo",
         "contents": "Todavía no hay un plan. Abre una conversación nueva de Claude Code y pídele un desarrollo."
+      },
+      {
+        "view": "pasos.historial",
+        "contents": "Aquí aparecerán los planes anteriores cuando Claude presente uno nuevo."
       }
     ],
     "menus": {
@@ -102,6 +154,47 @@
           "command": "pasos.abrir",
           "when": "view == pasos.lista && pasos.activo",
           "group": "navigation"
+        },
+        {
+          "command": "pasos.exportar",
+          "when": "view == pasos.lista && pasos.activo",
+          "group": "1"
+        },
+        {
+          "command": "pasos.reglas",
+          "when": "view == pasos.lista && pasos.activo",
+          "group": "1"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "pasos.retomarPlan",
+          "when": "view == pasos.historial && viewItem == incompleto",
+          "group": "1"
+        },
+        {
+          "command": "pasos.borrarPlan",
+          "when": "view == pasos.historial",
+          "group": "2"
+        },
+        {
+          "command": "pasos.exportar",
+          "when": "view == pasos.historial",
+          "group": "1"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "pasos.verPlan",
+          "when": "false"
+        },
+        {
+          "command": "pasos.retomarPlan",
+          "when": "false"
+        },
+        {
+          "command": "pasos.borrarPlan",
+          "when": "false"
         }
       ]
     }

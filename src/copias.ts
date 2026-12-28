@@ -4,13 +4,13 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { CARPETA, Cambio, Paso, Plan, anunciado, dentro } from './nucleo';
+import { CARPETA, Cambio, Paso, Plan, anunciado, bloqueos, dentro } from './nucleo';
 
 export type Lado = 'antes' | 'despues';
 interface Ficha { archivo: string; existe: boolean; /** Demasiado grande para copiarlo: solo se sabe si cambió. */ sello?: string }
 const MAXIMO = 5 * 1024 * 1024;
 
-const huella = (s: string) => createHash('sha1').update(s).digest('hex').slice(0, 20);
+export const huella = (s: string) => createHash('sha1').update(s).digest('hex').slice(0, 20);
 const carpeta = (raiz: string, plan: string, paso: string) => path.join(raiz, CARPETA, 'copias', huella(plan), huella(paso));
 const relativa = (raiz: string, abs: string) => path.relative(raiz, abs).split(path.sep).join('/');
 const base = (raiz: string, plan: string, paso: string, lado: Lado, rel: string) =>
@@ -51,7 +51,12 @@ function fichas(raiz: string, plan: string, paso: string): Ficha[] {
   return fs.readdirSync(d).filter(f => f.endsWith('.json')).map(f => JSON.parse(fs.readFileSync(path.join(d, f), 'utf8')) as Ficha);
 }
 
-export const borrarCopias = (raiz: string) => fs.rmSync(path.join(raiz, CARPETA, 'copias'), { recursive: true, force: true });
+/** Borra las copias de los planes que no se indican. */
+export function limpiarCopias(raiz: string, planes: string[]) {
+  const dir = path.join(raiz, CARPETA, 'copias'), quedan = new Set(planes.map(huella));
+  if (!fs.existsSync(dir)) return;
+  for (const f of fs.readdirSync(dir)) if (!quedan.has(f)) fs.rmSync(path.join(dir, f), { recursive: true, force: true });
+}
 
 /** Archivos con cambios según Git. Descubre lo que se modificó con comandos, que el hook no ve. */
 export interface EstadoGit { cabeza: string; prefijo: string; archivos: Record<string, string> }
@@ -111,7 +116,8 @@ function anadirDeGit(raiz: string, plan: Plan, p: Paso, ahora: EstadoGit | undef
       continue;
     }
     let datos: Buffer | undefined;
-    try { datos = git(raiz, 'show', `${cabeza}:${prefijo}${rel}`); } catch { /* es nuevo */ }
+    // --filters: con los mismos finales de línea que en la carpeta de trabajo.
+    try { datos = git(raiz, 'cat-file', '--filters', `${cabeza}:${prefijo}${rel}`); } catch { /* es nuevo */ }
     escribir(raiz, plan.id, p.id, 'antes', rel, { archivo: rel, existe: !!datos }, datos);
   }
   return sinCopia;
@@ -132,4 +138,81 @@ export function calcularCambios(raiz: string, plan: Plan, p: Paso, ahora: Estado
     });
   }
   return cambios.sort((x, y) => Number(x.anunciado) - Number(y.anunciado) || x.archivo.localeCompare(y.archivo));
+}
+
+// --- Deshacer un paso -------------------------------------------------------
+
+export interface Deshacer {
+  /** Archivos que volverán a como estaban. */
+  vuelven: Cambio[];
+  /** De esos, los que alguien cambió después de terminar el paso. */
+  tocados: string[];
+  /** Cambiaron, pero no hay copia para devolverlos. */
+  sinCopia: string[];
+}
+
+const apartada = (raiz: string, plan: string, paso: string) => carpeta(raiz, plan, paso) + '-deshecho';
+const contenido = (abs: string) => fs.statSync(abs, { throwIfNoEntry: false })?.isFile() ? fs.readFileSync(abs) : undefined;
+const iguales = (a?: Buffer, b?: Buffer) => a && b ? a.equals(b) : a === b;
+
+export const sePuedeDeshacer = (raiz: string, plan: Plan, p: Paso) =>
+  !!p.vigilado && (p.estado === 'revision' || p.estado === 'hecho' || p.estado === 'en_desarrollo') && fs.existsSync(carpeta(raiz, plan.id, p.id));
+
+export function prepararDeshacer(raiz: string, plan: Plan, p: Paso): Deshacer {
+  // Un paso a medias todavía no tiene la lista de cambios.
+  const cambios = p.estado === 'en_desarrollo' ? calcularCambios(raiz, plan, p, estadoGit(raiz)) : p.cambios ?? [];
+  const vuelven = cambios.filter(c => c.visible);
+  const tocados = vuelven.filter(c => {
+    const hoy = contenido(path.join(raiz, c.archivo));
+    return !iguales(hoy, leerCopia(raiz, plan.id, p.id, 'despues', c.archivo)?.datos) && !iguales(hoy, leerCopia(raiz, plan.id, p.id, 'antes', c.archivo)?.datos);
+  }).map(c => c.archivo);
+  return { vuelven, tocados, sinCopia: cambios.filter(c => !c.visible).map(c => c.archivo) };
+}
+
+function poner(abs: string, datos: Buffer | undefined) {
+  if (datos) { fs.mkdirSync(path.dirname(abs), { recursive: true }); fs.writeFileSync(abs, datos); }
+  else fs.rmSync(abs, { force: true });
+}
+
+/** Escribe todos los archivos o ninguno. */
+function ponerTodos(raiz: string, lista: { archivo: string; datos?: Buffer }[]) {
+  const previos = lista.map(x => ({ archivo: x.archivo, datos: contenido(path.join(raiz, x.archivo)) }));
+  try { for (const x of lista) poner(path.join(raiz, x.archivo), x.datos); } catch (e) {
+    for (const x of previos) try { poner(path.join(raiz, x.archivo), x.datos); } catch { /* se informa del primer fallo */ }
+    throw new Error(`no se han podido cambiar los archivos (${(e as Error).message}). Todo sigue como estaba.`);
+  }
+}
+
+/** Devuelve los archivos a como estaban y aparta las copias, por si el usuario se arrepiente. */
+export function deshacerArchivos(raiz: string, plan: Plan, p: Paso, archivos: string[]) {
+  const lista = archivos.map(archivo => {
+    const antes = leerCopia(raiz, plan.id, p.id, 'antes', archivo);
+    if (!antes || antes.sello) throw new Error(`falta la copia de ${archivo}.`);
+    guardarCopia(raiz, plan.id, p.id, 'despues', path.join(raiz, archivo)); // incluye lo que se cambió después
+    return { archivo, datos: antes.datos };
+  });
+  fs.writeFileSync(path.join(carpeta(raiz, plan.id, p.id), 'paso.json'), JSON.stringify({ paso: p, archivos }));
+  ponerTodos(raiz, lista);
+  fs.rmSync(apartada(raiz, plan.id, p.id), { recursive: true, force: true });
+  fs.renameSync(carpeta(raiz, plan.id, p.id), apartada(raiz, plan.id, p.id));
+}
+
+export const sePuedeRecuperar = (raiz: string, plan: Plan, p: Paso) =>
+  !!p.deshecho && p.estado === 'pendiente' && !bloqueos(plan, p).length && fs.existsSync(path.join(apartada(raiz, plan.id, p.id), 'paso.json')) && !fs.existsSync(carpeta(raiz, plan.id, p.id));
+
+/** Lo contrario de deshacerArchivos. Devuelve el paso tal como estaba. */
+export function recuperarArchivos(raiz: string, plan: Plan, p: Paso): Paso {
+  const dir = apartada(raiz, plan.id, p.id), suya = carpeta(raiz, plan.id, p.id);
+  const { paso, archivos } = JSON.parse(fs.readFileSync(path.join(dir, 'paso.json'), 'utf8')) as { paso: Paso; archivos: string[] };
+  fs.renameSync(dir, suya);
+  try {
+    const lista = archivos.map(archivo => {
+      if (!iguales(contenido(path.join(raiz, archivo)), leerCopia(raiz, plan.id, p.id, 'antes', archivo)?.datos)) {
+        throw new Error(`${archivo} ha cambiado desde que deshiciste el paso, y recuperarlo borraría ese cambio.`);
+      }
+      return { archivo, datos: leerCopia(raiz, plan.id, p.id, 'despues', archivo)?.datos };
+    });
+    ponerTodos(raiz, lista);
+  } catch (e) { fs.renameSync(suya, dir); throw e; }
+  return paso;
 }

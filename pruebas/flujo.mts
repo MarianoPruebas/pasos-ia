@@ -5,7 +5,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as readline from 'node:readline';
-import { anunciado, ordenar, leerPlan } from '../src/nucleo.ts';
+import { anunciado, guardarPlan, ordenar, leerPlan } from '../src/nucleo.ts';
+import { editar } from '../src/edicion.ts';
 
 const dist = path.join(import.meta.dirname, '..', 'dist');
 const raiz = fs.mkdtempSync(path.join(os.tmpdir(), 'pasos ñ '));
@@ -64,7 +65,7 @@ try {
   assert.equal((await A.rpc('initialize', { protocolVersion: '2025-06-18' })).result.protocolVersion, '2025-06-18');
   const { instructions } = (await A.rpc('initialize')).result;
   assert.ok(instructions.length < 4096, `Claude Code cortaría las instrucciones: ${instructions.length}`);
-  assert.equal((await A.rpc('tools/list')).result.tools.length, 8);
+  assert.equal((await A.rpc('tools/list')).result.tools.length, 10);
 
   // Sin plan
   assert.deepEqual(await Promise.all([A.puede(), A.puede('Bash', { command: 'ls' }), A.puede('Write', { file_path: path.join(os.tmpdir(), 'x') })]), [false, false, true]);
@@ -257,7 +258,126 @@ try {
   assert.match((await B.usar('completar_paso', { id: 'dos', resumen: 'r', resultado: 'x' })).t, /^Paso completado[^]*termina aquí/);
   assert.deepEqual(paso('dos').cambios, [], 'lo que cambió otro paso no se le atribuye');
   await A.usar('presentar_plan', { titulo: 't', contexto: 'c', pasos: [def('z')] });
-  assert.equal(fs.existsSync(path.join(raiz, '.pasos', 'copias')), false);
+  // El plan anterior pasa al historial con sus copias.
+  assert.equal(fs.readdirSync(path.join(raiz, '.pasos', 'copias')).length, 2);
+  assert.match((await B.usar('continuar_plan', {})).t, /# Plan: t[^]*z \(pendiente\)[^]*disponibles: z/);
+
+  // Reglas del proyecto: hay que conocerlas antes de presentar un plan, y Claude no las cambia
+  const plan1 = { titulo: 'con reglas', contexto: 'c', pasos: [{ ...def('bd'), ejecutor_sugerido: 'humano' }, def('otro')] };
+  assert.match((await B.usar('ver_reglas', {})).t, /no tiene reglas/);
+  fs.writeFileSync(f('.pasos-reglas.md'), '<!-- solo un ejemplo -->\n');
+  assert.equal((await B.usar('presentar_plan', { ...plan1, titulo: 'x' })).e, false, 'un archivo sin reglas no estorba');
+  fs.writeFileSync(f('.pasos-reglas.md'), '<!-- ejemplo oculto -->\n- La base de datos la toco yo.\n');
+  r = B.usar('presentar_plan', plan1);
+  assert.match((await r).t, /NO se ha mostrado[^]*La base de datos la toco yo/);
+  assert.doesNotMatch((await r).t, /ejemplo oculto/);
+  assert.equal(leerPlan(raiz)!.titulo, 'x');
+  assert.equal((await B.usar('presentar_plan', plan1)).e, false);
+  assert.deepEqual([paso('bd').sugerido, paso('otro').sugerido], ['humano', undefined]);
+  assert.match((await A.usar('ver_reglas', {})).t, /REGLAS DEL USUARIO/);
+  assert.equal((await A.usar('presentar_plan', { ...plan1, pasos: [{ ...def('a'), ejecutor_sugerido: 'nadie' }] })).e, true);
+  orden('otro', 'aceptar', { ejecutor: 'sesion' });
+  assert.match((await A.usar('tomar_paso', { id: 'otro' })).t, /La base de datos la toco yo/);
+  assert.match((await A.motivo('.pasos-reglas.md'))!, /solo lo cambia el usuario/);
+
+  // Editar el plan desde el diagrama
+  const E = sesion('E');
+  fs.rmSync(f('.pasos-reglas.md'));
+  const revisiones = () => Object.fromEntries(plan().pasos.map(p => [p.id, p.revision]));
+  const ed = (e: object, revs = revisiones()) => editar(raiz, { plan: plan().id, revisiones: revs, ...e } as any);
+  const tx = (titulo: string, x = {}) => ({ titulo, descripcion: 'haz ' + titulo, comprobacion: 'prueba', archivos: [titulo + '.ts'], ...x });
+  const forma = () => plan().pasos.map(p => `${p.id}<${p.depende_de.join(',')}`).join(' ');
+  const cadenaABC = { titulo: 'edición', contexto: 'c', pasos: [def('a', [], ['a.ts']), def('b', ['a'], ['b.ts']), def('c', ['b'], ['c.ts'])] };
+  if (paso('otro').estado === 'en_desarrollo') orden('otro', 'reasignar');
+  assert.equal((await E.usar('presentar_plan', cadenaABC)).e, false);
+
+  // Reordenar: b pasa delante de a, y c sigue yendo detrás de los dos
+  ed({ tipo: 'adelantar', id: 'b', a: 'a' });
+  assert.equal(forma(), 'b< a<b c<b,a');
+  assert.throws(() => ed({ tipo: 'adelantar', id: 'c', a: 'b' }), /círculo/);
+  assert.equal(forma(), 'b< a<b c<b,a', 'un cambio no válido no toca nada');
+  ed({ tipo: 'adelantar', id: 'a', a: 'b' });
+  assert.deepEqual([paso('a').depende_de, paso('b').depende_de], [[], ['a']]);
+
+  // Claude no cambia nada sin conocer las ediciones; las recibe una sola vez y solo quien lleva el plan
+  assert.doesNotMatch((await B.usar('esperar_avances')).t, /PLAN EDITADO/);
+  r = await E.usar('revisar_paso', { id: 'a', titulo: 'pisado' }) as any;
+  assert.ok((r as any).e);
+  assert.match((r as any).t, /No se ha hecho nada[^]*PLAN EDITADO[^]*Ha puesto "b" antes de "a"[^]*## a: a \(pendiente\)/);
+  assert.equal(paso('a').titulo, 'a');
+  assert.doesNotMatch((await E.usar('esperar_avances')).t, /PLAN EDITADO/);
+
+  // Modificar el paso que Claude está solicitando: sigue esperando y se entera al aprobarlo
+  r = E.usar('solicitar_aprobacion', { id: 'a' });
+  await espera(600);
+  const viejas = revisiones();
+  ed({ tipo: 'modificar', id: 'a', datos: tx('Nuevo a', { archivos: ['a.ts', 'a2.ts'] }), depende_de: [] });
+  assert.throws(() => ed({ tipo: 'modificar', id: 'a', datos: tx('x'), depende_de: [] }, viejas), /ha cambiado mientras/);
+  assert.equal(paso('a').esperando, true);
+  await espera(500);
+  assert.equal(ordenar(raiz, { plan: plan().id, id: 'a', revision: viejas.a, accion: 'aceptar', ejecutor: 'agente' }), false, 'no se acepta lo que ya no se ve');
+  orden('a', 'aceptar', { ejecutor: 'agente' });
+  assert.match((await r).t, /^APROBADO[^]*Nuevo a[^]*PLAN EDITADO[^]*haz Nuevo a[^]*a2\.ts/);
+  assert.throws(() => ed({ tipo: 'modificar', id: 'a', datos: tx('x'), depende_de: [] }), /ya no se puede editar/);
+
+  // Validación
+  assert.throws(() => ed({ tipo: 'anadir', datos: tx(' '), depende_de: [], antes_de: [] }), /título/);
+  assert.throws(() => ed({ tipo: 'anadir', datos: tx('f', { archivos: ['../f.ts'] }), depende_de: [], antes_de: [] }), /no es un archivo/);
+  assert.throws(() => ed({ tipo: 'anadir', datos: tx('f', { archivos: ['a.ts'] }), depende_de: [], antes_de: [] }), /podrían hacerse a la vez/);
+  assert.throws(() => ed({ tipo: 'anadir', datos: tx('f'), depende_de: ['c'], antes_de: ['b'] }), /círculo/);
+  assert.throws(() => editar(raiz, { plan: 'otro', revisiones: {}, tipo: 'quitar', id: 'c' }), /ya no es el actual/);
+
+  // Añadir entre dos, sin todos los datos: Claude lo completa antes de pedir la aprobación
+  assert.deepEqual(ed({ tipo: 'anadir', datos: tx('Revisión ñ', { comprobacion: '', archivos: ['', ' '] }), depende_de: ['b'], antes_de: ['c'] }), { id: 'revision-n', terminado: false });
+  assert.equal(plan().pasos.map(p => p.id).join(), 'a,b,revision-n,c');
+  assert.deepEqual([paso('revision-n').porCompletar, paso('c').depende_de], [true, ['b', 'a', 'revision-n']]);
+  assert.match((await E.usar('completar_paso', { id: 'a', resumen: 'r', resultado: 'ok' })).t, /^Paso completado[^]*Ha añadido "revision-n"[^]*INCOMPLETO/);
+  orden('b', 'omitir');
+  assert.match((await E.usar('solicitar_aprobacion', { id: 'revision-n' })).t, /Complétalo con revisar_paso/);
+  assert.equal((await E.usar('revisar_paso', { id: 'revision-n', comprobacion: 'se ve', archivos: [] })).e, false);
+  assert.equal(paso('revision-n').porCompletar, undefined);
+
+  // Dividir: lo que venía detrás espera a la segunda parte. Unir lo devuelve a uno.
+  ed({ tipo: 'dividir', id: 'revision-n', partes: [tx('Uno'), tx('Dos')], seguidas: true });
+  assert.deepEqual([paso('dos').depende_de, paso('c').depende_de], [['b', 'revision-n'], ['b', 'a', 'dos']]);
+  assert.throws(() => ed({ tipo: 'unir', id: 'revision-n', con: 'c', datos: tx('x') }), /círculo/);
+  ed({ tipo: 'unir', id: 'dos', con: 'revision-n', datos: tx('Junto') });
+  assert.deepEqual([paso('dos').depende_de, paso('c').depende_de, plan().pasos.length], [['b'], ['b', 'a', 'dos'], 4]);
+  assert.match((await E.usar('solicitar_aprobacion', { id: 'revision-n' })).t, /No existe el paso[^]*Ha unido "revision-n" con "dos"/);
+  // En paralelo no pueden compartir archivos, y quien venía detrás espera a las dos
+  assert.throws(() => ed({ tipo: 'dividir', id: 'dos', partes: [tx('Uno'), tx('Uno')], seguidas: false }), /podrían hacerse a la vez/);
+  ed({ tipo: 'dividir', id: 'dos', partes: [tx('Uno'), tx('Revision n')], seguidas: false });
+  assert.deepEqual(plan().pasos.map(p => p.id), ['a', 'b', 'dos', 'revision-n-2', 'c'], 'no se reutiliza un id retirado');
+  assert.deepEqual(paso('c').depende_de, ['b', 'a', 'dos', 'revision-n-2']);
+
+  // Quitar: solo los pasos del usuario. Lo que Claude esperaba y ha quedado bloqueado se le devuelve.
+  assert.throws(() => ed({ tipo: 'quitar', id: 'c' }), /añadiste tú/);
+  ed({ tipo: 'quitar', id: 'revision-n-2' });
+  assert.deepEqual(paso('c').depende_de, ['b', 'a', 'dos']);
+  r = E.usar('solicitar_aprobacion', { id: 'dos' });
+  await espera(600);
+  ed({ tipo: 'anadir', datos: tx('Previo'), depende_de: [], antes_de: ['dos'] });
+  assert.match((await r).t, /Antes deben terminar: previo[^]*PLAN EDITADO/);
+
+  // Un plan nuevo no se lleva por delante lo que el usuario acaba de editar, y el editado queda en el historial
+  ed({ tipo: 'quitar', id: 'previo' });
+  assert.match((await E.usar('presentar_plan', cadenaABC)).t, /No se ha hecho nada[^]*Ha quitado "previo"/);
+  const antesHist = fs.readdirSync(f('.pasos/historial')).length;
+  assert.equal((await E.usar('presentar_plan', cadenaABC)).e, false);
+  ed({ tipo: 'modificar', id: 'a', datos: tx('A'), depende_de: [] });
+  await E.usar('esperar_avances');
+  assert.equal((await E.usar('presentar_plan', cadenaABC)).e, false);
+  assert.equal(fs.readdirSync(f('.pasos/historial')).length, antesHist + 2);
+
+  // Plan terminado: se avisa de que Claude puede no estar atento, y otra conversación ve el paso nuevo
+  const acabado = plan();
+  for (const p of acabado.pasos) p.estado = 'hecho';
+  guardarPlan(raiz, acabado);
+  assert.equal(ed({ tipo: 'anadir', datos: tx('Extra'), depende_de: ['c'], antes_de: [] }).terminado, true);
+  const cont = (await B.usar('continuar_plan')).t;
+  assert.match(cont, /## extra: Extra \(pendiente\)/);
+  assert.doesNotMatch(cont, /PLAN EDITADO/);
+  assert.equal(plan().ediciones, undefined);
   console.log('OK: servidores y hook');
 } finally {
   await Promise.all(servidores.map(s => new Promise(ok => { s.on('exit', ok); s.kill(); })));

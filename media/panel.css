@@ -6,6 +6,7 @@ header { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline; j
 h1 { font-size: 1.25em; margin: 0; } h2 { font-size: 1.15em; margin: 0; } h3 { font-size: 1em; margin: 16px 0 4px; }
 main { flex: 1; min-height: 0; display: flex; }
 .avance { display: flex; align-items: center; gap: 8px; }
+.avance button { margin-left: 8px; padding: 3px 12px; }
 progress { width: 120px; height: 6px; appearance: none; border: 0; }
 progress::-webkit-progress-bar { border-radius: 3px; background: var(--vscode-panel-border); }
 progress::-webkit-progress-value { border-radius: 3px; background: var(--vscode-charts-green); }
@@ -13,6 +14,9 @@ progress::-webkit-progress-value { border-radius: 3px; background: var(--vscode-
 .turno.pendiente { color: var(--vscode-foreground); background: color-mix(in srgb, var(--vscode-charts-yellow) 14%, var(--vscode-editor-background)); }
 .turno .icono { color: var(--vscode-charts-yellow); }
 .turno button { margin-left: auto; padding: 3px 12px; }
+.turno .grupo { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+.turno.antiguo { color: var(--vscode-foreground); }
+.turno.antiguo .icono { color: var(--vscode-descriptionForeground); }
 .mapa { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; }
 .zona { flex: 1; min-width: 0; overflow: auto; cursor: grab; }
 .marco { position: relative; margin-bottom: 52px; overflow: hidden; }
@@ -112,3 +116,11 @@ small { color: var(--vscode-descriptionForeground); font-size: .92em; }
 pre { max-height: 240px; overflow: auto; margin: 6px 0; padding: 8px 10px; border: 1px solid var(--vscode-panel-border); background: var(--vscode-textCodeBlock-background, transparent); }
 pre code { overflow-wrap: normal; }
 .fragmento .acciones { margin: 6px 0 0; }
+.formulario > label, .parte > label { display: block; margin-top: 12px; font-weight: 600; }
+:is(input[type=text], select) { width: 100%; margin-top: 4px; padding: 6px 8px; font: inherit; color: var(--vscode-input-foreground); background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border, var(--vscode-panel-border)); }
+:is(input, select):focus-visible { outline: 2px solid var(--vscode-focusBorder); outline-offset: 1px; }
+.formulario .opcion { display: flex; gap: 6px; align-items: center; margin-top: 6px; font-weight: 400; cursor: pointer; }
+.casillas { margin-top: 14px; }
+.parte { margin-top: 16px; padding: 10px 12px 12px; border: 1px solid var(--vscode-panel-border); border-radius: 4px; }
+.parte legend { margin: 0; padding: 0 6px; }
+.pie > .choque { margin: 0 0 8px; }

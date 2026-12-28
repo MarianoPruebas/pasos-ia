@@ -44,10 +44,25 @@ export interface Paso {
   /** El hook exige que los archivos estén anunciados. Falta en los pasos empezados antes de la 0.8. */
   vigilado?: boolean;
   peticion?: { archivos: string[]; motivo: string };
+  /** El usuario lo deshizo: sus archivos volvieron a como estaban antes de empezar. */
+  deshecho?: boolean;
+  /** Quién conviene que lo haga, según las reglas del proyecto. Decide el usuario. */
+  sugerido?: Ejecutor;
+  /** Lo añadió el usuario desde el diagrama. */
+  anadido?: boolean;
+  /** El usuario dejó en blanco la comprobación o los archivos: los completa Claude. */
+  porCompletar?: boolean;
   denegado?: { archivos: string[]; comentario: string };
   guia?: Guia;
 }
-export interface Plan { id: string; titulo: string; contexto?: string; autor?: string; pasos: Paso[] }
+export interface Plan {
+  id: string; titulo: string; contexto?: string; autor?: string; pasos: Paso[];
+  /** El usuario cambió el plan en el diagrama. ediciones: lo que Claude aún no sabe. */
+  editado?: boolean;
+  ediciones?: string[];
+  /** Ids que ya no existen y no se pueden volver a usar. */
+  retirados?: string[];
+}
 
 export type Orden = { plan: string; id: string; revision: number } & (
   | { accion: 'aceptar'; ejecutor: Ejecutor; indicaciones?: string; revisar?: boolean }
@@ -116,6 +131,19 @@ export function guardarPlan(raiz: string, plan: Plan) {
   }
 }
 
+/** Reglas que el usuario escribe para sus planes. Fuera de .pasos, para poder compartirlas con Git. */
+export const REGLAS = '.pasos-reglas.md';
+const MAXIMO_REGLAS = 8000;
+export function leerReglas(raiz: string): string {
+  let t: string;
+  try { t = fs.readFileSync(path.join(raiz, REGLAS), 'utf8'); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return '';
+    throw e;
+  }
+  t = t.replace(/^\uFEFF/, '').replace(/<!--[^]*?(-->|$)/g, '').trim(); // los comentarios son para el usuario
+  return t.length > MAXIMO_REGLAS ? t.slice(0, MAXIMO_REGLAS) + '\n(Las reglas siguen, pero son demasiado largas. Díselo al usuario.)' : t;
+}
+
 export const rutaPausa = (raiz: string) => ruta(raiz, 'pausa');
 export const enPausa = (raiz: string) => fs.existsSync(rutaPausa(raiz));
 
@@ -145,6 +173,16 @@ export function anunciado(raiz: string, p: Paso, abs: string): boolean {
     const r = path.relative(raiz, path.resolve(raiz, x)).split(path.sep).join('/').toLowerCase();
     return rel === r || (rel.startsWith(r + '/') && (x.endsWith('/') || !!fs.statSync(path.resolve(raiz, a.replace(/\\/g, '/')), { throwIfNoEntry: false })?.isDirectory()));
   });
+}
+
+/** Pasos ya empezados que se apoyan en este, directamente o a través de otros. */
+export function seApoyanEn(plan: Plan, paso: Paso): Paso[] {
+  const ids = new Set([paso.id]);
+  for (let n = 0; n !== ids.size;) {
+    n = ids.size;
+    for (const p of plan.pasos) if (p.depende_de.some(d => ids.has(d))) ids.add(p.id);
+  }
+  return plan.pasos.filter(p => p !== paso && ids.has(p.id) && (enMarcha(p) || p.estado === 'hecho'));
 }
 
 /** Archivos anunciados por los dos pasos, aunque estén escritos de otra forma ("./a.ts", "A.ts", "src\\a.ts"). */
@@ -182,6 +220,7 @@ export function reiniciar(p: Paso) {
   delete p.vigilado;
   delete p.peticion;
   delete p.denegado;
+  delete p.deshecho;
 }
 
 /** Aplica una orden del usuario. Devuelve false si ya no corresponde a lo que veía en pantalla. */

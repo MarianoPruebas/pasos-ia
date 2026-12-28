@@ -7,6 +7,7 @@
     omitido: ['raya', 'Omitido'], espera: ['campana', 'Espera tu aprobación'], aceptado: ['reloj', 'Aceptado, en cola'],
     sin_abrir: ['flecha', 'Falta iniciar la otra sesión'], preparando_guia: ['giro', 'Claude prepara tu guía'], tuyo: ['aviso', 'Te toca a ti'],
     revision: ['ojo', 'Espera tu revisión'], permiso: ['llave', 'Pide tocar otros archivos'],
+    a_medias: ['reloj', 'Quedó a medias'], sin_empezar: ['circulo', 'Sin empezar'], sin_revisar: ['ojo', 'Quedó sin revisar'],
     listo: ['circulo', 'Listo para revisar'], bloqueado: ['candado', 'Bloqueado'],
   };
   // Trazos sobre una cuadrícula de 16 × 16.
@@ -28,6 +29,8 @@
   let zoom, tamano, arrastre;
   let prefs;
   let antesPorId = new Map();
+  /** Formulario para editar el plan. Se conserva aunque el usuario mire otros pasos. */
+  let edicion, numero = 0;
   const borradores = {}, elecciones = {};
   const QUIEN = { agente: 'Este agente', sesion: 'Otra sesión de Claude', humano: 'Tú', guia: 'Tú, con código y guía' };
   const OPCIONES = [
@@ -37,7 +40,10 @@
     ['guia', 'Yo, con código y guía', 'Claude te da el código fuente y las instrucciones.'],
   ];
 
-  const situacion = p => p.estado === 'aceptado' && p.ejecutor === 'sesion' ? 'sin_abrir'
+  // En un plan del historial solo importa cómo quedó cada paso.
+  const situacion = p => datos.archivado ? (p.estado === 'hecho' || p.estado === 'omitido' ? p.estado : p.estado === 'revision' ? 'sin_revisar'
+    : p.estado === 'pendiente' || p.estado === 'cambios' ? 'sin_empezar' : 'a_medias') : situacionActual(p);
+  const situacionActual = p => p.estado === 'aceptado' && p.ejecutor === 'sesion' ? 'sin_abrir'
     : p.estado === 'en_desarrollo' && p.deHumano ? 'tuyo'
     : p.estado === 'en_desarrollo' && p.peticion ? 'permiso'
     : p.estado !== 'pendiente' ? p.estado : p.faltan.length ? 'bloqueado' : p.esperando ? 'espera' : 'listo';
@@ -102,6 +108,7 @@
   function elegir(id, resaltar = true) {
     camino = resaltar ? id : undefined;
     elegido = id;
+    if (edicion) edicion.oculta = true;
     menuDe = undefined;
     pintar();
   }
@@ -218,6 +225,7 @@
       b('mas', '+', 'Acercar', () => ponerZoom(zoom * 1.2)), b('ajustar', 'Ajustar', 'Ajustar a la ventana', () => ajustar(0.25)),
       b('compacta', 'Compacta', 'Vista compacta: cajas de una línea', cambiar('compacta'), prefs.compacta),
       b('vertical', 'Vertical', 'Diagrama de arriba abajo', cambiar('vertical'), prefs.vertical));
+    if (!datos.archivado) c.append(b('anadir', 'Añadir paso', 'Añadir un paso al plan', () => editar('anadir')));
     c.setAttribute('role', 'toolbar');
     c.setAttribute('aria-label', 'Vista del diagrama');
     return c;
@@ -248,8 +256,21 @@
     return d;
   }
 
+  /** Aviso y botones de un plan del historial. */
+  function deHistorial(plan) {
+    const { fecha, terminado, hayActual } = datos.archivado;
+    const pedir = tipo => () => vscode.postMessage({ tipo, plan: plan.id });
+    const d = el('div', { className: 'turno antiguo' }, icono('reloj'),
+      el('span', {}, el('strong', { textContent: 'Plan anterior' }), `, guardado el ${fecha}. Solo lectura.`),
+      el('span', { className: 'grupo' }, hayActual ? boton('secundario', 'Volver al plan actual', pedir('volver'), 'ctl-volver') : null,
+        terminado ? null : boton('secundario', 'Retomar...', pedir('retomarPlan'), 'ctl-retomar'), boton('secundario', 'Borrar...', pedir('borrarPlan'), 'ctl-borrar')));
+    return d;
+  }
+
   const mandar = (plan, p, accion, extra = {}) =>
     vscode.postMessage({ tipo: 'orden', orden: { plan: plan.id, id: p.id, revision: p.revision, accion, ...extra } });
+
+  const pedirAExtension = (tipo, p) => vscode.postMessage({ tipo, id: p.id, revision: p.revision });
 
   /** Opciones del desplegable: [texto, acción]; sin acción es un rótulo. */
   function opciones(plan, p) {
@@ -269,9 +290,124 @@
     if (sit === 'sin_abrir') lista.push(['Abrir la sesión otra vez', () => vscode.postMessage({ tipo: 'abrirSesion', id: p.id })]);
     if (p.guia) lista.push(['Ver guía completa', () => vscode.postMessage({ tipo: 'verGuia', id: p.id })]);
     if (sit === 'tuyo') lista.push(['Marcar como terminado', () => mandar(plan, p, 'terminar', { comentario: borradores[`${plan.id}/${p.id}/${p.revision}`] ?? '' })]);
-    if (['aceptado', 'preparando_guia', 'en_desarrollo', 'revision'].includes(p.estado)) lista.push(['Reasignar', () => mandar(plan, p, 'reasignar')]);
+    if (!datos.archivado && ['aceptado', 'preparando_guia', 'en_desarrollo', 'revision'].includes(p.estado)) lista.push(['Reasignar', () => mandar(plan, p, 'reasignar')]);
+    if (p.deshacible && !p.seApoyan.length) lista.push(['Deshacer paso...', () => pedirAExtension('deshacer', p)]);
+    if (p.recuperable) lista.push(['Recuperar lo deshecho', () => pedirAExtension('recuperar', p)]);
+    const cambios = p.editable ? edicionesDe(plan, p) : [];
+    if (cambios.length) lista.push(['Cambiar el plan:'], ...cambios);
     lista.push(['Ver detalle', verDetalle]);
     return lista;
+  }
+
+  // --- Editar el plan: solo los pasos sin empezar ---
+
+  const conPuntos = t => t.length > 34 ? t.slice(0, 33).trimEnd() + '…' : t;
+  /** Si entre los dos hay algún paso, no se pueden unir ni intercambiar: quedaría un círculo. */
+  function conAlgoEnMedio(pasos, a, b) {
+    const x = relacionados(pasos, a), y = relacionados(pasos, b);
+    return pasos.some(p => p.id !== a && p.id !== b && ((x.abajo.has(p.id) && y.arriba.has(p.id)) || (y.abajo.has(p.id) && x.arriba.has(p.id))));
+  }
+  const unibles = (plan, p) => plan.pasos.filter(q => q !== p && q.editable && !conAlgoEnMedio(plan.pasos, p.id, q.id));
+
+  function edicionesDe(plan, p) {
+    const lista = [['Editar paso...', () => editar('modificar', p)], ['Dividir en dos...', () => editar('dividir', p)]];
+    if (unibles(plan, p).length) lista.push(['Unir con otro...', () => editar('unir', p)]);
+    for (const q of plan.pasos) if (q.editable && p.depende_de.includes(q.id) && !conAlgoEnMedio(plan.pasos, p.id, q.id)) {
+      lista.push([`Poner antes de «${conPuntos(q.titulo)}»`, () => mandarEdicion({ tipo: 'adelantar', id: p.id, a: q.id })]);
+    }
+    lista.push(['Añadir un paso después...', () => editar('anadir', p)]);
+    if (p.anadido) lista.push(['Quitar del plan...', () => mandarEdicion({ tipo: 'quitar', id: p.id })]);
+    return lista;
+  }
+
+  const revisiones = () => Object.fromEntries(datos.plan.pasos.map(p => [p.id, p.revision]));
+  const mandarEdicion = (e, n, rev = revisiones()) => vscode.postMessage({ tipo: 'editar', n, edicion: { plan: datos.plan.id, revisiones: rev, ...e } });
+
+  /** Los archivos se escriben uno por línea. */
+  const textos = p => ({ titulo: p?.titulo ?? '', descripcion: p?.descripcion ?? '', comprobacion: p?.comprobacion ?? '', archivos: (p?.archivos ?? []).join('\n') });
+  const juntar = (a, b) => ({
+    titulo: `${a.titulo} y ${b.titulo[0].toLowerCase()}${b.titulo.slice(1)}`, descripcion: `${a.descripcion}\n\n${b.descripcion}`,
+    comprobacion: [a.comprobacion, b.comprobacion].filter(Boolean).join('\n'), archivos: [...new Set([...a.archivos, ...b.archivos])].join('\n'),
+  });
+  const edicionActual = () => edicion?.plan === planId && !datos.archivado ? edicion : undefined;
+
+  function editar(tipo, p) {
+    const abierta = edicionActual();
+    if (abierta?.tocada) {
+      // No se pierde lo escrito por abrir otra.
+      abierta.oculta = false;
+      if (abierta.tipo !== tipo || abierta.id !== p?.id) abierta.error = 'Guarda o descarta esta edición antes de empezar otra.';
+      return pintar();
+    }
+    if (p) elegido = p.id;
+    const pasos = datos.plan.pasos;
+    const e = edicion = { n: ++numero, plan: planId, tipo, id: p?.id, nombre: p?.titulo, revisiones: revisiones() };
+    if (tipo === 'modificar') Object.assign(e, { datos: textos(p), depende_de: [...p.depende_de] });
+    // Sin elegir un paso, el nuevo va al final.
+    if (tipo === 'anadir') Object.assign(e, { datos: textos(), depende_de: p ? [p.id] : pasos.filter(x => !pasos.some(y => y.depende_de.includes(x.id))).map(x => x.id), antes_de: [] });
+    if (tipo === 'dividir') Object.assign(e, { partes: [{ ...textos(p), comprobacion: '' }, { ...textos(), comprobacion: p.comprobacion ?? '' }], seguidas: true });
+    if (tipo === 'unir') { const q = unibles(datos.plan, p)[0]; Object.assign(e, { con: q.id, datos: juntar(p, q) }); }
+    pintar();
+    app.querySelector('.formulario input, .formulario select')?.focus();
+  }
+
+  const NOMBRES = { modificar: 'Editar paso', anadir: 'Añadir un paso', dividir: 'Dividir en dos', unir: 'Unir pasos' };
+  function formulario(plan) {
+    const e = edicion, listo = () => [e.datos, ...e.partes ?? []].every(t => !t || (t.titulo.trim() && t.descripcion.trim()));
+    const guardar = boton('principal', e.enviando ? 'Guardando...' : 'Guardar', () => {
+      const convertir = t => ({ ...t, archivos: t.archivos.split('\n') });
+      const { tipo, id, depende_de, antes_de, seguidas, con } = e;
+      e.enviando = true;
+      delete e.error;
+      mandarEdicion({ tipo, id, depende_de, antes_de, seguidas, con, datos: e.datos && convertir(e.datos), partes: e.partes?.map(convertir) }, e.n, e.revisiones);
+      pintar();
+    }, 'ed-guardar');
+    const activar = () => { guardar.disabled = !listo() || !!e.enviando; };
+    activar();
+    const tocar = () => { e.tocada = true; activar(); };
+    const campo = (id, texto, t, clave, filas, ayuda = '') => {
+      const c = el(filas ? 'textarea' : 'input', { id: `ed-${id}-${clave}`, value: t[clave], placeholder: ayuda, ...(filas ? { rows: filas } : { type: 'text' }) });
+      c.oninput = () => { t[clave] = c.value; tocar(); };
+      return [el('label', { htmlFor: c.id, textContent: texto }), c];
+    };
+    const campos = (id, t) => [...campo(id, 'Título', t, 'titulo', 0), ...campo(id, 'Qué hay que hacer', t, 'descripcion', 4),
+      ...campo(id, 'Cómo se comprueba', t, 'comprobacion', 2, 'Si lo dejas en blanco, lo completa Claude'),
+      ...campo(id, 'Archivos, uno por línea', t, 'archivos', 3, 'Si lo dejas en blanco, los completa Claude')];
+    const casillas = (id, texto, clave, pasos) => pasos.length ? el('fieldset', { className: 'casillas' }, el('legend', { textContent: texto }), ...pasos.map(p => el('label', { className: 'opcion' },
+      el('input', { type: 'checkbox', id: `ed-${id}-${p.id}`, checked: e[clave].includes(p.id), onchange: ev => {
+        e[clave] = ev.target.checked ? [...e[clave], p.id] : e[clave].filter(x => x !== p.id);
+        tocar();
+      } }), el('span', { textContent: p.titulo })))) : null;
+
+    const f = el('div', { className: 'contenido formulario' }, el('h2', { textContent: e.nombre && e.tipo !== 'anadir' ? `${NOMBRES[e.tipo]}: ${e.nombre}` : NOMBRES[e.tipo] }));
+    if (e.tipo === 'modificar') {
+      const abajo = plan.pasos.some(p => p.id === e.id) ? relacionados(plan.pasos, e.id).abajo : new Set([e.id]);
+      f.append(...campos('p', e.datos), casillas('dep', 'Espera a que terminen', 'depende_de', plan.pasos.filter(p => !abajo.has(p.id))) ?? '');
+    }
+    if (e.tipo === 'anadir') f.append(...campos('p', e.datos), casillas('dep', 'Espera a que terminen', 'depende_de', plan.pasos) ?? '',
+      casillas('ant', 'Va antes de', 'antes_de', plan.pasos.filter(p => p.editable)) ?? '');
+    if (e.tipo === 'dividir') f.append(el('p', { className: 'texto', textContent: 'Reparte el contenido entre las dos partes. Si prefieres que lo divida Claude, usa «Pedir cambios» cuando el paso esté listo.' }),
+      ...e.partes.map((t, i) => el('fieldset', { className: 'parte' }, el('legend', { textContent: i ? 'Segunda parte' : 'Primera parte' }), ...campos(i ? 'b' : 'a', t))),
+      el('label', { className: 'opcion' }, el('input', { type: 'checkbox', id: 'ed-seguidas', checked: e.seguidas, onchange: ev => { e.seguidas = ev.target.checked; tocar(); } }), el('span', { textContent: 'La segunda espera a la primera' })));
+    if (e.tipo === 'unir') {
+      const este = plan.pasos.find(p => p.id === e.id), otros = este ? unibles(plan, este) : [];
+      const s = el('select', { id: 'ed-con', onchange: () => {
+        e.con = s.value;
+        e.datos = juntar(este, otros.find(p => p.id === e.con));
+        pintar();
+      } }, ...otros.map(p => el('option', { value: p.id, textContent: p.titulo, selected: p.id === e.con })));
+      f.append(el('label', { htmlFor: 'ed-con', textContent: 'Unir con' }), s, ...campos('p', e.datos));
+    }
+    const pie = el('div', { className: 'pie' });
+    if (e.error) { const m = el('p', { className: 'choque', textContent: e.error }); m.setAttribute('role', 'alert'); pie.append(m); }
+    pie.append(el('div', { className: 'acciones' }, guardar, boton('secundario', 'Descartar', () => { edicion = undefined; pintar(); }, 'ed-descartar')));
+    return el('section', { className: 'detalle' }, f, pie);
+  }
+
+  /** Recuerda que hay una edición sin guardar mientras se miran otros pasos. */
+  function edicionPendiente() {
+    return el('div', { className: 'choque' }, el('p', { textContent: `Tienes una edición sin guardar: ${NOMBRES[edicion.tipo].toLowerCase()}${edicion.nombre && edicion.tipo !== 'anadir' ? ` («${edicion.nombre}»)` : ''}.` }),
+      el('div', { className: 'acciones' }, boton('secundario', 'Seguir editando', () => { edicion.oculta = false; pintar(); }), boton('secundario', 'Descartar', () => { edicion = undefined; pintar(); })));
   }
 
   const opcionesMenu = () => [...app.querySelectorAll('.menu button')];
@@ -358,7 +494,7 @@
     if (sit === 'permiso') d.append(el('h3', { textContent: 'Archivos que no estaban anunciados' }), el('ul', {}, ...p.peticion.archivos.map(a => el('li', {}, el('code', { textContent: a })))),
       el('p', { className: 'texto', textContent: p.peticion.motivo }),
       p.peticion.choca.length ? el('p', { className: 'choque', textContent: `Otro paso en marcha usa esos archivos: ${p.peticion.choca.join(', ')}.` }) : '');
-    if (sit === 'revision' || p.estado === 'hecho') d.append(...entrega(p));
+    if (p.estado === 'revision' || p.estado === 'hecho') d.append(...entrega(p));
     if (p.correcciones) d.append(el('h3', { textContent: 'Correcciones que pediste' }), el('p', { className: 'texto', textContent: p.correcciones }));
     if (p.indicaciones) d.append(el('h3', { textContent: 'Indicaciones que diste' }), el('p', { className: 'texto', textContent: p.indicaciones }));
     if (sit === 'revision' || sit === 'permiso') d.append(el('h3', { textContent: sit === 'revision' ? 'Qué había que hacer' : 'Qué hay que hacer' }));
@@ -382,12 +518,22 @@
           el('p', { textContent: f.descripcion }), el('pre', { tabIndex: 0 }, el('code', { textContent: f.codigo })), acciones));
       });
     }
+    if (p.deshecho && ['pendiente', 'cambios', 'aceptado'].includes(p.estado)) d.querySelector('h2').after(el('p', { className: 'choque', textContent: 'Deshiciste este paso: sus archivos volvieron a como estaban.' }),
+      p.recuperable ? el('div', { className: 'acciones' }, boton('secundario', 'Recuperar los cambios', () => pedirAExtension('recuperar', p))) : '');
+    if (p.deshacible) d.append(el('h3', { textContent: 'Deshacer' }), p.seApoyan.length
+      ? el('p', { className: 'texto', textContent: `Antes tendrías que deshacer lo que se apoya en este paso: ${p.seApoyan.join(', ')}.` })
+      : el('div', {}, el('p', { className: 'texto', textContent: 'Devuelve los archivos a como estaban antes del paso. Verás la lista antes de confirmar.' }),
+        el('div', { className: 'acciones' }, boton('secundario', 'Deshacer paso...', () => pedirAExtension('deshacer', p)))));
+    if (p.porCompletar && p.estado === 'pendiente') d.append(el('p', { className: 'choque', textContent: 'Faltan la comprobación o los archivos. Claude los completará cuando le toque este paso.' }));
+    if (p.editable) d.append(el('h3', { textContent: 'Cambiar el plan' }), el('div', { className: 'acciones ediciones' }, ...edicionesDe(plan, p).map(([texto, accion]) => boton('secundario', texto, accion))));
+    if (edicionActual()?.tocada) d.prepend(edicionPendiente());
     const pie = decision(plan, p);
     return el('section', { className: 'detalle' }, d, pie);
   }
 
   /** Botones del paso, siempre a la vista al pie del panel. */
   function decision(plan, p) {
+    if (datos.archivado) return null;
     const sit = situacion(p), clave = claveDe(p);
     const enviar = (accion, extra) => mandar(plan, p, accion, extra);
     const nota = placeholder => el('textarea', { id: 'nota', rows: 3, placeholder, value: borradores[clave] ?? '' });
@@ -421,7 +567,7 @@
       const ayuda = el('small', {});
       const quien = el('fieldset', { className: 'quienes' }, el('legend', { textContent: '¿Quién lo hace?' }));
       for (const [valor, nombreOpcion, texto] of OPCIONES) {
-        const marcado = valor === (elecciones[clave] ?? 'agente');
+        const marcado = valor === (elecciones[clave] ?? p.sugerido ?? 'agente');
         if (marcado) ayuda.textContent = texto;
         quien.append(el('label', { className: 'opcion', title: texto },
           el('input', { type: 'radio', name: 'quien', id: `quien-${valor}`, value: valor, checked: marcado, onchange: () => { elecciones[clave] = valor; ayuda.textContent = texto; mostrar(); } }),
@@ -433,13 +579,14 @@
       const rev = el('label', { className: 'opcion', title: 'Si lo desmarcas, Claude da el paso por hecho y sigue con el siguiente' },
         el('input', { type: 'checkbox', id: 'revisar', checked: prefs.revisar, onchange: e => guardarPrefs({ revisar: e.target.checked }) }), el('span', { textContent: 'Revisar el resultado al terminar' }));
       const mostrar = () => {
-        const e = elecciones[clave] ?? 'agente';
+        const e = elecciones[clave] ?? p.sugerido ?? 'agente';
         ind.hidden = e === 'humano';
         rev.hidden = e === 'humano' || e === 'guia';
       };
       mostrar();
-      return el('div', { className: 'pie' }, quien, ayuda, ind, rev, el('div', { className: 'acciones' },
-        boton('principal', 'Aceptar paso', () => aceptar(plan, p, elecciones[clave] ?? 'agente'), 'aceptar'),
+      const sugerido = p.sugerido ? el('small', { textContent: `Claude sugiere: ${OPCIONES.find(o => o[0] === p.sugerido)[1]}.` }) : null;
+      return el('div', { className: 'pie' }, quien, sugerido, ayuda, ind, rev, el('div', { className: 'acciones' },
+        boton('principal', 'Aceptar paso', () => aceptar(plan, p, elecciones[clave] ?? p.sugerido ?? 'agente'), 'aceptar'),
         boton('secundario', 'Pedir cambios', () => pedirCambios(p)), boton('secundario', 'Omitir', () => enviar('omitir'))));
     }
     if (!['aceptado', 'preparando_guia', 'en_desarrollo'].includes(p.estado)) return null;
@@ -479,7 +626,7 @@
   function pintar() {
     const sx = zona()?.scrollLeft ?? 0, sy = zona()?.scrollTop ?? 0;
     const antes = app.querySelector('.contenido'), sd = antes?.scrollTop ?? 0, pasoAntes = antes?.dataset.id;
-    const act = document.activeElement, idFoco = act?.id, foco = act?.tagName === 'TEXTAREA' ? [act.selectionStart, act.selectionEnd] : null;
+    const act = document.activeElement, idFoco = act?.id, foco = act?.tagName === 'TEXTAREA' || act?.type === 'text' ? [act.selectionStart, act.selectionEnd] : null;
     app.replaceChildren();
     if (!datos.activo) {
       app.append(el('div', { className: 'vacio' }, el('h1', { textContent: 'Pasos IA no está activado aquí' }),
@@ -494,20 +641,28 @@
         el('p', { textContent: 'Abre una conversación nueva de Claude Code y pídele un desarrollo. Sus pasos aparecerán aquí.' })));
       return;
     }
+    const r = datos.respuesta;
+    delete datos.respuesta;
+    if (r && r.n === edicion?.n) {
+      if (r.error) Object.assign(edicion, { error: r.error, enviando: false, oculta: false }); else edicion = undefined;
+    }
     if (plan.id !== planId) { planId = plan.id; elegido = undefined; menuDe = camino = zoom = ultimaEspera = undefined; antesPorId.clear(); }
     // Lo nuevo que tiene a Claude parado se elige solo, salvo que el usuario esté escribiendo.
     const espera = plan.pasos.filter(p => PARADOS.includes(situacion(p))).sort((a, b) => PARADOS.indexOf(situacion(a)) - PARADOS.indexOf(situacion(b)))[0];
     const claveEspera = espera && [espera.id, espera.revision, situacion(espera), espera.ronda, espera.peticion?.archivos].join('/');
-    const nueva = espera && ultimaEspera !== claveEspera && !(foco && act.value);
+    const nueva = espera && ultimaEspera !== claveEspera && !(foco && act.value) && !edicionActual();
     if (nueva) { elegido = espera.id; camino = undefined; ultimaEspera = claveEspera; }
     const pedido = datos.elegir;
-    if (pedido) { elegido = pedido; delete datos.elegir; }
+    if (pedido) { elegido = pedido; delete datos.elegir; if (edicion) edicion.oculta = true; }
+    if (edicionActual()?.oculta && !edicion.tocada) edicion = undefined;
+    const editando = edicionActual() && !edicion.oculta;
     const p = plan.pasos.find(x => x.id === elegido) ?? pendientes(plan.pasos)[0] ?? plan.pasos[0];
     elegido = p.id;
     if (!plan.pasos.some(x => x.id === camino)) camino = undefined;
     const hechos = plan.pasos.filter(x => x.estado === 'hecho' || x.estado === 'omitido').length;
-    app.append(el('header', {}, el('h1', { textContent: plan.titulo }), el('span', { className: 'avance' }, el('progress', { value: hechos, max: plan.pasos.length }), `${hechos} de ${plan.pasos.length} pasos`)),
-      ...(aviso ? [aviso] : []), turno(plan.pasos), el('main', {}, el('div', { className: 'mapa' }, diagrama(plan.pasos), controles()), divisor(), detalle(plan, p)));
+    app.append(el('header', {}, el('h1', { textContent: plan.titulo }), el('span', { className: 'avance' }, el('progress', { value: hechos, max: plan.pasos.length }), `${hechos} de ${plan.pasos.length} pasos`,
+      Object.assign(boton('secundario', 'Exportar', () => vscode.postMessage({ tipo: 'exportar' }), 'ctl-exportar'), { title: 'Abrir el plan como documento Markdown' }))),
+      ...(aviso ? [aviso] : []), datos.archivado ? deHistorial(plan) : turno(plan.pasos), el('main', {}, el('div', { className: 'mapa' }, diagrama(plan.pasos), controles()), divisor(), editando ? formulario(plan) : detalle(plan, p)));
     app.querySelector('main').style.setProperty('--ancho', prefs.ancho + 'px');
     // Un plan recién abierto se ajusta a la ventana, sin llegar a ser ilegible.
     if (zoom) aplicarZoom(); else ajustar(0.85);
@@ -515,8 +670,9 @@
     z.scrollLeft = sx; z.scrollTop = sy;
     if (pedido || nueva) document.getElementById(`caja-${p.id}`).scrollIntoView({ block: 'nearest', inline: 'nearest' });
     const det = app.querySelector('.contenido');
-    det.dataset.id = p.id;
-    if (pasoAntes === p.id) det.scrollTop = sd;
+    const clave = editando ? `edicion ${edicion.n}` : p.id;
+    det.dataset.id = clave;
+    if (pasoAntes === clave) det.scrollTop = sd;
     const conMenu = plan.pasos.find(x => x.id === menuDe);
     if (conMenu) {
       const m = menu(plan, conMenu);
@@ -527,7 +683,7 @@
     const x0 = z.scrollLeft, y0 = z.scrollTop;
     z.onscroll = () => { if (z.scrollLeft !== x0 || z.scrollTop !== y0) cerrarMenu(false); };
     // La nota y las opciones del panel son de un paso concreto; no se hereda el foco al cambiar de paso.
-    const mismo = idFoco && (pasoAntes === p.id || /^(caja|mas|ctl)-/.test(idFoco)) && document.getElementById(idFoco);
+    const mismo = idFoco && (pasoAntes === clave || /^(caja|mas|ctl)-/.test(idFoco)) && document.getElementById(idFoco);
     if (mismo) { mismo.focus({ preventScroll: true }); if (foco) mismo.setSelectionRange(...foco); }
   }
 

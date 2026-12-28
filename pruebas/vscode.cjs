@@ -58,7 +58,7 @@ exports.run = async () => {
     assert.match(vscode.window.activeTextEditor.document.fileName, /\.mcp\.json$/);
     for (const i of [1, 2, 3, 9]) await assert.rejects(api.abrirArchivoPaso('a', i), /no existe/);
     await api.verGuia('a');
-    const guia = await vscode.workspace.openTextDocument(vscode.Uri.from({ scheme: 'pasos-guia', path: '/p.md', query: 'a' }));
+    const guia = await vscode.workspace.openTextDocument(vscode.Uri.from({ scheme: 'pasos-guia', path: '/p.md', query: JSON.stringify({ plan: 'P', paso: 'a' }) }));
     assert.match(guia.getText(), /1\. Haz esto[^]*npm test pasa[^]*```ts\nconst a = 1;/);
     {
       const errores = [], e0 = vscode.window.showErrorMessage;
@@ -90,6 +90,67 @@ exports.run = async () => {
       assert.deepEqual(errores, []);
       await o('a', 'corregir', { comentario: 'x' });
       assert.equal(de('a').estado, 'en_desarrollo');
+
+      // Deshacer y recuperar
+      const f = n => path.join(raiz, n), lee = n => fs.existsSync(f(n)) ? fs.readFileSync(f(n), 'utf8') : null;
+      let pregunta, elegido = 'Deshacer', extra;
+      const aviso = vscode.window.showWarningMessage;
+      vscode.window.showWarningMessage = async (m, op, ...b) => { pregunta = op.detail; extra?.(); return b.includes(elegido) ? elegido : undefined; };
+      const deshacer = () => api.deshacer('a', de('a').revision), recuperar = () => api.recuperar('a', de('a').revision);
+      fs.writeFileSync(f('rev.ts'), 'v3');
+      await deshacer(); // a medias
+      assert.match(pregunta, /nuevo2\.ts \(se borrará\)[^]*rev\.ts[^]*dejará de trabajar/);
+      assert.deepEqual([lee('rev.ts'), lee('nuevo2.ts'), de('a').estado, de('a').recuperable, de('a').deshacible], ['const v = 1;\n', null, 'pendiente', true, false]);
+      const respuestas = [];
+      srv.stdout.on('data', d => respuestas.push(String(d)));
+      pedir(3, 'completar_paso', { id: 'a', resumen: 'r', resultado: 'pasa' });
+      await espera(900);
+      assert.match(respuestas.join(''), /DESHECHO/);
+      await recuperar();
+      assert.deepEqual([lee('rev.ts'), lee('nuevo2.ts'), de('a').estado, de('a').deshecho], ['v3', 'const n = 0;\n', 'en_desarrollo', undefined]);
+      pedir(4, 'completar_paso', { id: 'a', resumen: 'r', resultado: 'pasa' }); // recoge las correcciones
+      await espera(900);
+      pedir(5, 'completar_paso', { id: 'a', resumen: 'r', resultado: 'pasa' });
+      for (let i = 0; i < 60 && de('a').estado !== 'revision'; i++) await espera(100);
+      fs.writeFileSync(f('rev.ts'), 'del usuario');
+      elegido = 'Cancelar';
+      await deshacer();
+      assert.match(pregunta, /cambiaron después[^]*rev\.ts/);
+      assert.deepEqual([lee('rev.ts'), de('a').estado], ['del usuario', 'revision'], 'cancelar no toca nada');
+      elegido = 'Conservar los cambiados después';
+      await deshacer();
+      assert.deepEqual([lee('rev.ts'), lee('nuevo2.ts')], ['del usuario', null]);
+      await recuperar();
+      assert.deepEqual([lee('nuevo2.ts'), de('a').estado], ['const n = 0;\n', 'revision']);
+      elegido = 'Deshacer todo';
+      extra = () => { extra = undefined; fs.writeFileSync(f('nuevo2.ts'), 'cambia con el aviso abierto'); };
+      await assert.rejects(deshacer(), /ha cambiado mientras decidías/);
+      assert.equal(lee('rev.ts'), 'del usuario');
+      await deshacer();
+      assert.deepEqual([lee('rev.ts'), lee('nuevo2.ts')], ['const v = 1;\n', null]);
+      fs.writeFileSync(f('rev.ts'), 'otra cosa');
+      await assert.rejects(recuperar(), /recuperarlo borraría/);
+      assert.deepEqual([lee('rev.ts'), lee('nuevo2.ts'), de('a').recuperable], ['otra cosa', null, true]);
+      fs.writeFileSync(f('rev.ts'), 'const v = 1;\n');
+      await recuperar();
+      assert.deepEqual([lee('rev.ts'), lee('nuevo2.ts')], ['del usuario', 'cambia con el aviso abierto']);
+      // Con cambios sin guardar, o con otro paso apoyado encima, no se deshace
+      const ed = await vscode.window.showTextDocument(vscode.Uri.file(f('rev.ts')));
+      await ed.edit(e => e.insert(new vscode.Position(0, 0), 'x'));
+      await assert.rejects(deshacer(), /sin guardar en rev\.ts/);
+      await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+      await o('a', 'aprobar');
+      const p2 = leer('.pasos/plan.json');
+      p2.pasos[1].estado = 'hecho';
+      fs.writeFileSync(path.join(raiz, '.pasos/plan.json'), JSON.stringify(p2));
+      await assert.rejects(deshacer(), /se apoya en él: A/);
+      elegido = 'Deshacer';
+      p2.pasos[1].estado = 'pendiente';
+      p2.pasos[1].esperando = true;
+      fs.writeFileSync(path.join(raiz, '.pasos/plan.json'), JSON.stringify(p2));
+      await deshacer();
+      assert.deepEqual([de('a').estado, de('b').esperando, lee('nuevo2.ts')], ['pendiente', false, null]);
+      vscode.window.showWarningMessage = aviso;
       srv.kill();
       vscode.window.showErrorMessage = e0;
       fs.writeFileSync(path.join(raiz, '.pasos/plan.json'), copia);
@@ -113,6 +174,168 @@ exports.run = async () => {
     assert.equal(api.panelAbierto(), false);
     await vscode.commands.executeCommand('pasos.abrir', 'b');
     assert.equal(api.panelAbierto(), true);
+
+    // Historial: ver, retomar y borrar planes anteriores
+    {
+      const cp = require('node:child_process').spawn('node', [path.join(raiz, '.pasos/bin/servidor.cjs')], { stdio: ['pipe', 'pipe', 'inherit'] });
+      const pend = new Map();
+      require('node:readline').createInterface({ input: cp.stdout }).on('line', l => { const m = JSON.parse(l); pend.get(m.id)?.(m.result.content[0].text); });
+      let n = 0;
+      const usar = (sesion, name, args = {}) => new Promise(ok => { pend.set(++n, ok); cp.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: n, method: 'tools/call', params: { name, arguments: { ...args, _sesion: sesion } } }) + '\n'); });
+      const def = (id, dep = []) => ({ id, titulo: id, descripcion: 'desc ' + id, comprobacion: 'c', archivos: [id + '.ts'], depende_de: dep.map(d => ({ id: d, motivo: 'm' })) });
+      const decide = (id, accion, x = {}) => api.mandar({ plan: api.vista().plan.id, id, revision: de(id).revision, accion, ...x });
+      const hasta = async f => { for (let i = 0; i < 60 && !f(); i++) await espera(100); assert.ok(f()); };
+      await usar('H1', 'presentar_plan', { titulo: 'Viejo', contexto: 'ctx viejo', pasos: [def('h1'), def('h2', ['h1']), def('h3', ['h2'])] });
+      assert.deepEqual(api.planes().map(x => x[0]), ['P']);
+      const viejo = api.vista().plan.id;
+      await decide('h1', 'aceptar', { ejecutor: 'agente', revisar: true });
+      await usar('H1', 'solicitar_aprobacion', { id: 'h1' });
+      fs.writeFileSync(path.join(raiz, 'h1.ts'), 'uno');
+      let r = usar('H1', 'completar_paso', { id: 'h1', resumen: 'hice h1', resultado: 'pasa' });
+      await hasta(() => de('h1').estado === 'revision');
+      await decide('h1', 'aprobar');
+      await r;
+      await decide('h2', 'aceptar', { ejecutor: 'agente', revisar: true });
+      await usar('H1', 'solicitar_aprobacion', { id: 'h2' });
+      fs.writeFileSync(path.join(raiz, 'h2.ts'), 'dos');
+      usar('H1', 'completar_paso', { id: 'h2', resumen: 'hice h2', resultado: 'pasa' }).catch(() => {});
+      await hasta(() => de('h2').estado === 'revision');
+      // Volver a presentar un plan sin empezar y con el mismo título no llena el historial
+      await usar('H1', 'presentar_plan', { titulo: 'Nuevo', contexto: 'c', pasos: [def('n1')] });
+      await usar('H1', 'presentar_plan', { titulo: 'Nuevo', contexto: 'c', pasos: [def('n1'), def('n2')] });
+      assert.deepEqual(api.planes().map(x => x[1]), ['Viejo', 'T']);
+
+      await espera(700); // el plan nuevo se abre solo
+      await vscode.commands.executeCommand('pasos.verPlan', viejo);
+      const v = api.paraPanel();
+      assert.deepEqual([v.plan.titulo, v.archivado.terminado, v.archivado.hayActual, v.plan.pasos.some(p => p.decidible || p.deshacible)], ['Viejo', false, true, false]);
+      assert.equal(api.vista().plan.titulo, 'Nuevo', 'el plan actual no cambia');
+      await api.verCambio('h1', 0);
+      await espera(400);
+      const t = vscode.window.tabGroups.activeTabGroup.activeTab.input;
+      assert.equal((await vscode.workspace.openTextDocument(t.modified)).getText(), 'uno');
+      await vscode.commands.executeCommand('pasos.abrir');
+      assert.equal(api.paraPanel().archivado, undefined);
+
+      // Con pasos delegados en marcha no se puede cambiar de plan
+      const fallos = [], ee = vscode.window.showErrorMessage;
+      vscode.window.showErrorMessage = async m => { fallos.push(m); };
+      await decide('n1', 'aceptar', { ejecutor: 'humano' });
+      await vscode.commands.executeCommand('pasos.retomarPlan', viejo);
+      assert.match(fallos.pop(), /delegados en marcha: n1/);
+      await decide('n1', 'reasignar');
+      const antes = abiertas.length;
+      await vscode.commands.executeCommand('pasos.retomarPlan', viejo);
+      vscode.window.showErrorMessage = ee;
+      assert.deepEqual(fallos, []);
+      assert.deepEqual([api.vista().plan.id, de('h1').estado, de('h2').estado, de('h1').seApoyan], [viejo, 'hecho', 'revision', ['h2']]);
+      assert.deepEqual(api.planes().map(x => x[1]), ['Nuevo', 'T']);
+      if (vscode.extensions.getExtension('anthropic.claude-code')) assert.match(abiertas[antes].query, /continuar_plan/);
+      else assert.match(await vscode.env.clipboard.readText(), /continuar_plan/);
+
+      // Otra conversación lo continúa, y recoge las correcciones del paso que quedó en revisión
+      assert.match(await usar('H2', 'continuar_plan'), /ctx viejo[^]*h1 \(hecho\)[^]*hice h1[^]*h2 \(lo revisa el usuario\)[^]*esperar_avances/);
+      await decide('h2', 'corregir', { comentario: 'falta algo' });
+      assert.match(await usar('H2', 'solicitar_aprobacion', { id: 'h2' }), /CORRECCIONES[^]*falta algo/);
+      r = usar('H2', 'completar_paso', { id: 'h2', resumen: 'ahora sí', resultado: 'pasa' });
+      await hasta(() => de('h2').estado === 'revision');
+      await decide('h2', 'aprobar');
+      assert.match(await r, /por bueno[^]*disponibles: h3/);
+      const w0 = vscode.window.showWarningMessage;
+      vscode.window.showWarningMessage = async () => 'Deshacer';
+      await api.deshacer('h2', de('h2').revision);
+      assert.equal(fs.existsSync(path.join(raiz, 'h2.ts')), false, 'se puede deshacer en un plan retomado');
+      vscode.window.showWarningMessage = w0;
+
+      const copias = () => fs.readdirSync(path.join(raiz, '.pasos/copias')).length;
+      const c0 = copias();
+      await vscode.commands.executeCommand('pasos.borrarPlan', 'P');
+      assert.deepEqual(api.planes().map(x => x[1]), ['Nuevo']);
+      assert.ok(copias() <= c0);
+      // Solo se conservan los 20 últimos, y un archivo dañado no molesta
+      for (let i = 0; i < 23; i++) await usar('H2', 'presentar_plan', { titulo: 'v' + i, contexto: 'c', pasos: [def('x')] });
+      assert.deepEqual([api.planes().length, api.planes()[0][1]], [20, 'v21']);
+      assert.equal(fs.existsSync(path.join(raiz, '.pasos/copias')) ? copias() : 0, 0, 'sin plan no quedan copias');
+      // Avisos: con el diagrama cerrado, una vez cada uno y según el ajuste
+      const dichos = [], i0 = vscode.window.showInformationMessage;
+      vscode.window.showInformationMessage = async m => { dichos.push(m); };
+      const cfg = v => vscode.workspace.getConfiguration('pasos').update('avisos', v, vscode.ConfigurationTarget.Global);
+      const cerrar = async () => { await vscode.commands.executeCommand('workbench.action.closeAllEditors'); await espera(700); dichos.length = 0; };
+      await usar('H2', 'presentar_plan', { titulo: 'Avisos', contexto: 'c', pasos: [def('x'), def('y'), def('z', ['x', 'y'])] });
+      await espera(700);
+      await cerrar();
+      const hace = async (id, extra) => { await decide(id, 'aceptar', { ejecutor: 'agente', ...extra }); await usar('H2', 'solicitar_aprobacion', { id }); };
+      usar('H2', 'solicitar_aprobacion', { id: 'x' });
+      await espera(900);
+      await hace('x');
+      await usar('H2', 'completar_paso', { id: 'x', resumen: 'r', resultado: 'pasa' });
+      await espera(1100);
+      assert.deepEqual(dichos, ['Claude espera tu aprobación: x', 'Paso terminado: x']);
+      dichos.length = 0;
+      await cfg('importantes');
+      await hace('y');
+      await usar('H2', 'completar_paso', { id: 'y', resumen: 'r', resultado: 'pasa' });
+      await espera(900);
+      assert.deepEqual(dichos, []);
+      await cfg('todos');
+      await hace('z');
+      await usar('H2', 'completar_paso', { id: 'z', resumen: 'r', resultado: 'pasa' });
+      await espera(900);
+      assert.deepEqual(dichos, ['Plan terminado: Avisos']);
+      await cfg(undefined);
+      vscode.window.showInformationMessage = i0;
+
+      await vscode.commands.executeCommand('pasos.exportar');
+      const ex = vscode.window.activeTextEditor.document;
+      assert.ok(ex.isUntitled && ex.languageId === 'markdown');
+      assert.match(ex.getText(), /# Avisos[^]*3 de 3[^]*p0 --> p2[^]*Lo hizo Claude/);
+      await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+      await vscode.commands.executeCommand('pasos.exportar', api.planes()[0][0]);
+      assert.match(vscode.window.activeTextEditor.document.getText(), /^# v22/);
+      await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+      await vscode.commands.executeCommand('pasos.reglas');
+      const rg = vscode.window.activeTextEditor.document;
+      assert.ok(rg.isUntitled && /base de datos/.test(rg.getText()) && /\.pasos-reglas\.md$/.test(rg.fileName));
+      assert.equal(fs.existsSync(path.join(raiz, '.pasos-reglas.md')), false);
+      await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+      // Editar el plan
+      await usar('H2', 'presentar_plan', { titulo: 'Editable', contexto: 'c', pasos: [def('e1'), def('e2', ['e1'])] });
+      await espera(700);
+      const rev = () => Object.fromEntries(api.vista().plan.pasos.map(p => [p.id, p.revision]));
+      const edita = (e, n) => api.editarPlan({ plan: api.vista().plan.id, revisiones: rev(), ...e }, n);
+      const datos = { titulo: 'E1 nuevo', descripcion: 'd', comprobacion: 'c', archivos: ['e1.ts'] };
+      await edita({ tipo: 'modificar', id: 'e1', datos, depende_de: [] }, 1);
+      assert.deepEqual([de('e1').titulo, de('e1').editable, api.vista().plan.ediciones.length], ['E1 nuevo', true, 1]);
+      await edita({ tipo: 'modificar', id: 'e1', datos: { ...datos, titulo: '' }, depende_de: [] }, 2); // el fallo sale en el formulario
+      await assert.rejects(edita({ tipo: 'adelantar', id: 'e1', a: 'e2' }), /ya no va justo después/);
+      await edita({ tipo: 'anadir', datos: { ...datos, titulo: 'Mío', archivos: ['m.ts'] }, depende_de: ['e2'], antes_de: [] }, 3);
+      assert.equal(de('mio').anadido, true);
+      const wq = vscode.window.showWarningMessage;
+      vscode.window.showWarningMessage = async () => undefined;
+      await edita({ tipo: 'quitar', id: 'mio' });
+      assert.ok(de('mio'), 'cancelar no lo quita');
+      vscode.window.showWarningMessage = async () => 'Quitar';
+      await edita({ tipo: 'quitar', id: 'mio' });
+      assert.equal(de('mio'), undefined);
+      vscode.window.showWarningMessage = wq;
+      // Un paso deshecho y editado conserva el orden nuevo al recuperarlo
+      await usar('H2', 'esperar_avances');
+      await decide('e1', 'aceptar', { ejecutor: 'agente' });
+      await usar('H2', 'solicitar_aprobacion', { id: 'e1' });
+      fs.writeFileSync(path.join(raiz, 'e1.ts'), 'e');
+      await usar('H2', 'completar_paso', { id: 'e1', resumen: 'r', resultado: 'pasa' });
+      vscode.window.showWarningMessage = async () => 'Deshacer';
+      await api.deshacer('e1', de('e1').revision);
+      vscode.window.showWarningMessage = wq;
+      await edita({ tipo: 'adelantar', id: 'e2', a: 'e1' }, 4);
+      assert.deepEqual([de('e1').depende_de, de('e1').recuperable], [['e2'], false], 'primero debe terminar lo que va delante');
+      await decide('e2', 'omitir');
+      await api.recuperar('e1', de('e1').revision);
+      assert.deepEqual([de('e1').estado, de('e1').depende_de], ['hecho', ['e2']]);
+      fs.writeFileSync(path.join(raiz, '.pasos/historial/roto.json'), '{');
+      assert.equal(api.planes().length, 20);
+      cp.kill();
+    }
 
     // Actualización: GitHub simulado, instalación real en el perfil aislado.
     const vsix = fs.readFileSync(process.env.PASOS_VSIX), mensajes = [];
