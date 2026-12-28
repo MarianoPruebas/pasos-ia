@@ -1,4 +1,4 @@
-// Planes anteriores del proyecto. Sus copias de archivos siguen en .stepnod-copilot/copias mientras estén aquí.
+// Planes anteriores del proyecto. Sus copias de archivos siguen en CARPETA/copias mientras estén aquí.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { CARPETA, Plan, conCerrojo, enMarcha, esDeHumano, guardarPlan, leerPlan, reiniciar, terminado } from './nucleo';
@@ -56,6 +56,8 @@ export function retomar(raiz: string, id: string): Plan {
     // Quien lo llevaba puede no existir ya: lo continuará la conversación que lo pida.
     delete plan.autor;
     for (const p of plan.pasos) {
+      // Un comando a medias no se vuelve a ejecutar solo: lo decide el usuario al revisarlo.
+      if (p.estado === 'comprobando') p.estado = 'revision';
       if (p.estado === 'revision') delete p.sesion;
       else if (enMarcha(p) && !(p.estado === 'en_desarrollo' && esDeHumano(p))) reiniciar(p);
     }

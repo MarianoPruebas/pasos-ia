@@ -1,8 +1,0 @@
-src/**
-pruebas/**
-node_modules/**
-tsconfig.json
-package-lock.json
-.gitignore
-*.vsix
-vista-previa.html

@@ -1,26 +1,12 @@
 // Conecta y desconecta Copilot en un proyecto, respetando la configuración existente.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { CARPETA, HOOKS } from './nucleo';
+import { Json, copiarScripts, guardarJson, leerJson } from '../../src/archivos';
+import { CARPETA } from '../../src/nucleo';
 
 const SERVIDOR = 'stepnod-copilot';
-type Json = Record<string, any>;
+const HOOKS = '.github/hooks/stepnod-copilot.json';
 
-function leerJson(f: string): Json {
-  if (!fs.existsSync(f)) return {};
-  const t = fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '');
-  if (!t.trim()) return {};
-  try {
-    const v = JSON.parse(t);
-    if (v && typeof v === 'object' && !Array.isArray(v)) return v;
-  } catch { /* se informa abajo */ }
-  throw new Error(`${path.basename(f)} no contiene JSON válido. Corrígelo y vuelve a intentarlo.`);
-}
-function guardarJson(f: string, v: Json) {
-  fs.mkdirSync(path.dirname(f), { recursive: true });
-  const t = JSON.stringify(v, null, 2) + '\n';
-  if (!fs.existsSync(f) || fs.readFileSync(f, 'utf8') !== t) fs.writeFileSync(f, t);
-}
 const rutaMcp = (raiz: string) => path.join(raiz, '.mcp.json');
 const rutaHooks = (raiz: string) => path.join(raiz, ...HOOKS.split('/'));
 
@@ -43,16 +29,9 @@ const NUESTROS: Json = {
   },
 };
 
-export const estaActivo = (raiz: string) => fs.existsSync(path.join(raiz, CARPETA, 'bin', 'servidor.cjs'));
-/** La versión para Claude Code también la obedecería Copilot: las dos a la vez se bloquean entre sí. */
-export const usaVersionClaude = (raiz: string) => fs.existsSync(path.join(raiz, '.pasos', 'bin', 'hook.cjs'));
-
-export function copiarScripts(raiz: string, dist: string) {
-  const bin = path.join(raiz, CARPETA, 'bin');
-  fs.mkdirSync(bin, { recursive: true });
-  fs.writeFileSync(path.join(raiz, CARPETA, '.gitignore'), '*\n');
-  for (const f of ['servidor.cjs', 'hook.cjs']) fs.copyFileSync(path.join(dist, f), path.join(bin, f));
-}
+export const DETALLE_ACTIVAR = 'Se añadirá a .mcp.json un servidor local, con sus herramientas ya permitidas, y se creará .github/hooks/stepnod-copilot.json, que impide a Copilot editar archivos o ejecutar comandos sin un paso aprobado.';
+/** Copilot también obedecería el hook de Claude: las dos versiones a la vez se bloquean entre sí. */
+export const incompatible = (raiz: string) => fs.existsSync(path.join(raiz, '.pasos', 'bin', 'hook.cjs')) ? 'Pasos IA' : undefined;
 
 /** Pone al día un proyecto activado con una versión anterior de la extensión. */
 export function actualizar(raiz: string, dist: string) {

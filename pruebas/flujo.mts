@@ -5,12 +5,16 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as readline from 'node:readline';
-import { anunciado, atendido, guardarPlan, ordenar, leerPlan, reiniciar, sinRecoger } from '../src/nucleo.ts';
+import { AGENTE } from '#agente/agente';
+import { anotarPrueba, anunciado, atendido, guardarPlan, ordenar, leerPlan, reiniciar, sinRecoger } from '../src/nucleo.ts';
 import { editar } from '../src/edicion.ts';
 
-const dist = path.join(import.meta.dirname, '..', 'dist');
+const dist = path.join(import.meta.dirname, '..', 'salida', AGENTE.paquete, 'dist');
+const COPILOT = AGENTE.nombre === 'Copilot';
+/** Argumentos de una edición, con el nombre que les da cada agente. */
+const edita = (archivo: string) => ({ [COPILOT ? 'path' : 'file_path']: archivo });
 const raiz = fs.mkdtempSync(path.join(os.tmpdir(), 'pasos ñ '));
-const bin = path.join(raiz, '.stepnod-copilot', 'bin');
+const bin = path.join(raiz, AGENTE.carpeta, 'bin');
 fs.mkdirSync(bin, { recursive: true });
 fs.writeFileSync(path.join(raiz, 'package.json'), '{"type":"module"}');
 for (const f of ['servidor.cjs', 'hook.cjs']) fs.copyFileSync(path.join(dist, f), path.join(bin, f));
@@ -45,29 +49,35 @@ function sesion(id: string) {
   const rpc = (method: string, params?: object) => new Promise<any>(ok => { pend.set(++n, ok); mandar({ id: n, method, params }); });
   return {
     rpc, cancelar: () => mandar({ method: 'notifications/cancelled', params: { requestId: n } }),
-    /** Como Copilot: pasa por el hook y llama con los argumentos que este devuelve. */
+    /** Como el agente: pasa por el hook y llama con los argumentos que este devuelve. */
     usar: async (name: string, args: object = {}) => {
-      const h = await hook(id, `stepnod-copilot-${name}`, { ...args, _sesion: 'falsa' });
+      const h = await hook(id, AGENTE.herramienta(name), { ...args, _sesion: 'falsa' });
       const r = (await rpc('tools/call', { name, arguments: h.updatedInput })).result;
       return { t: r.content[0].text as string, e: r.isError as boolean };
     },
-    puede: async (tool = 'Edit', input: object = { path: path.join(raiz, 'src/a.ts') }) => {
+    puede: async (tool = 'Edit', input: object = edita(path.join(raiz, 'src/a.ts'))) => {
       // Aquí solo importa si la sesión tiene un paso; los archivos no anunciados se prueban aparte.
       const h = await hook(id, tool, input);
       return h?.permissionDecision !== 'deny' || /no está entre los archivos/.test(h.permissionDecisionReason);
     },
-    motivo: async (archivo: string) => (await hook(id, 'Write', { path: path.join(raiz, archivo) }))?.permissionDecisionReason as string | undefined,
+    motivo: async (archivo: string) => (await hook(id, 'Write', edita(path.join(raiz, archivo))))?.permissionDecisionReason as string | undefined,
   };
 }
 
 try {
   const A = sesion('A'), B = sesion('B');
   assert.equal((await A.rpc('initialize', { protocolVersion: '2025-06-18' })).result.protocolVersion, '2025-06-18');
+  if (!COPILOT) {
+    const { instructions } = (await A.rpc('initialize')).result;
+    assert.ok(instructions.length < 4096, `Claude Code cortaría las instrucciones: ${instructions.length}`);
+    assert.match(instructions, /llama a presentar_plan/);
+  } else {
   const inicio = JSON.parse((await hookCrudo(JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'A', cwd: raiz }))).s);
   assert.match(inicio.additionalContext, /llama a presentar_plan/);
+  }
   assert.equal((await A.rpc('tools/list')).result.tools.length, 10);
 
-  // Los modelos que editan con parches no dan "path"
+  if (COPILOT) { // Los modelos que editan con parches no dan "path"
   const parche = (...l: string[]) => hook('A', 'Edit', ['*** Begin Patch', ...l, '+x', '*** End Patch'].join('\n') as any);
   assert.match((await parche('*** Add File: x.ts')).permissionDecisionReason, /ningún paso aprobado/);
   assert.match((await parche('*** Update File: a.ts', '*** Move to: .stepnod-copilot/plan.json')).permissionDecisionReason, /solo lo cambia el usuario/);
@@ -75,9 +85,10 @@ try {
   assert.equal(await parche('*** Add File: ' + path.join(os.tmpdir(), 'x')), undefined, 'fuera del proyecto');
   assert.match((await hook('A', 'Edit', {})).permissionDecisionReason, /qué archivo/);
   assert.match((await hook('A', 'create_file', { filePath: 'a' })).permissionDecisionReason, /modo "Local"/);
+  }
 
   // Sin plan
-  assert.deepEqual(await Promise.all([A.puede(), A.puede('Bash', { command: 'ls' }), A.puede('Write', { path: path.join(os.tmpdir(), 'x') })]), [false, false, true]);
+  assert.deepEqual(await Promise.all([A.puede(), A.puede('Bash', { command: 'ls' }), A.puede('Write', edita(path.join(os.tmpdir(), 'x')))]), [false, false, true]);
   assert.equal((await hookCrudo('no es json')).codigo, 2);
   const mal = async (pasos: object[]) => (await A.usar('presentar_plan', { titulo: 't', contexto: 'c', pasos })).t;
   assert.match(await mal([def('a', ['b']), def('b', ['a'])]), /ciclo/);
@@ -126,8 +137,8 @@ try {
   assert.equal(paso('a').estado, 'aceptado');
   assert.equal(await A.puede(), false, 'aceptado pero aún sin empezar');
   assert.match((await A.usar('solicitar_aprobacion', { id: 'a' })).t, /^APROBADO[^]*prueba a/);
-  assert.deepEqual(await Promise.all([A.puede(), B.puede(), A.puede('Bash', { command: 'npm test' }), A.puede('Bash', { command: 'echo > .stepnod-copilot/pausa' }),
-    A.puede('Edit', { path: path.join(raiz, '.stepnod-copilot/plan.json') }), A.puede('Edit', { path: path.join(raiz, '.github/hooks/stepnod-copilot.json') })]),
+  assert.deepEqual(await Promise.all([A.puede(), B.puede(), A.puede('Bash', { command: 'npm test' }), A.puede('Bash', { command: `echo > ${AGENTE.carpeta}/pausa` }),
+    A.puede('Edit', edita(path.join(raiz, AGENTE.carpeta + '/plan.json'))), A.puede('Edit', edita(path.join(raiz, AGENTE.control[0])))]),
   [true, false, true, false, false, false]);
   assert.equal((await B.usar('completar_paso', { id: 'a', resumen: 'r', resultado: 'pasa' })).e, true, 'otra sesión no completa mi paso');
   await A.usar('completar_paso', { id: 'a', resumen: 'hecho a', resultado: 'pasa' });
@@ -191,12 +202,12 @@ try {
   delete viejo.autor;
   for (const p of viejo.pasos) { delete p.motivos; delete p.comprobacion; }
   Object.assign(viejo.pasos[0], { estado: 'en_desarrollo', ejecutor: undefined, sesion: undefined });
-  fs.writeFileSync(path.join(raiz, '.stepnod-copilot', 'plan.json'), JSON.stringify(viejo));
+  fs.writeFileSync(path.join(raiz, AGENTE.carpeta, 'plan.json'), JSON.stringify(viejo));
   assert.equal(await A.puede(), true);
   assert.equal((await A.usar('completar_paso', { id: 'a', resumen: 'r', resultado: 'pasa' })).e, false);
-  fs.writeFileSync(path.join(raiz, '.stepnod-copilot', 'pausa'), '');
+  fs.writeFileSync(path.join(raiz, AGENTE.carpeta, 'pausa'), '');
   assert.equal(await A.puede(), true);
-  fs.rmSync(path.join(raiz, '.stepnod-copilot', 'pausa'));
+  fs.rmSync(path.join(raiz, AGENTE.carpeta, 'pausa'));
 
   // Cómo se anuncian los archivos
   const an = (a: string, f: string) => anunciado(raiz, { archivos: [a] } as any, path.join(raiz, f));
@@ -240,7 +251,7 @@ try {
     ['extra.txt', 'nuevo', true, true], ['nuevo.txt', 'nuevo', true, true], ['uno.txt', 'modificado', true, true]]);
   assert.equal(await A.puede(), false, 'en revisión no se edita');
   assert.equal(orden('dos', 'aceptar', { ejecutor: 'agente' }), false, 'lo que depende espera a la revisión');
-  assert.match((await A.usar('esperar_avances')).t, /está revisando "uno"/);
+  assert.match((await A.usar('esperar_avances')).t, /"uno" está entregado/);
   assert.equal(orden('uno', 'corregir', { comentario: ' ' }), false);
   orden('uno', 'corregir', { comentario: 'falta el caso vacío' });
   assert.match((await r).t, /^CORRECCIONES[^]*caso vacío/);
@@ -268,15 +279,15 @@ try {
   assert.deepEqual(paso('dos').cambios, [], 'lo que cambió otro paso no se le atribuye');
   await A.usar('presentar_plan', { titulo: 't', contexto: 'c', pasos: [def('z')] });
   // El plan anterior pasa al historial con sus copias.
-  assert.equal(fs.readdirSync(path.join(raiz, '.stepnod-copilot', 'copias')).length, 2);
+  assert.equal(fs.readdirSync(path.join(raiz, AGENTE.carpeta, 'copias')).length, 2);
   assert.match((await B.usar('continuar_plan', {})).t, /# Plan: t[^]*z \(pendiente\)[^]*disponibles: z/);
 
-  // Reglas del proyecto: hay que conocerlas antes de presentar un plan, y Copilot no las cambia
+  // Reglas del proyecto: hay que conocerlas antes de presentar un plan, y el agente no las cambia
   const plan1 = { titulo: 'con reglas', contexto: 'c', pasos: [{ ...def('bd'), ejecutor_sugerido: 'humano' }, def('otro')] };
   assert.match((await B.usar('ver_reglas', {})).t, /no tiene reglas/);
-  fs.writeFileSync(f('.stepnod-reglas.md'), '<!-- solo un ejemplo -->\n');
+  fs.writeFileSync(f(AGENTE.reglas), '<!-- solo un ejemplo -->\n');
   assert.equal((await B.usar('presentar_plan', { ...plan1, titulo: 'x' })).e, false, 'un archivo sin reglas no estorba');
-  fs.writeFileSync(f('.stepnod-reglas.md'), '<!-- ejemplo oculto -->\n- La base de datos la toco yo.\n');
+  fs.writeFileSync(f(AGENTE.reglas), '<!-- ejemplo oculto -->\n- La base de datos la toco yo.\n');
   r = B.usar('presentar_plan', plan1);
   assert.match((await r).t, /NO se ha mostrado[^]*La base de datos la toco yo/);
   assert.doesNotMatch((await r).t, /ejemplo oculto/);
@@ -287,11 +298,11 @@ try {
   assert.equal((await A.usar('presentar_plan', { ...plan1, pasos: [{ ...def('a'), ejecutor_sugerido: 'nadie' }] })).e, true);
   orden('otro', 'aceptar', { ejecutor: 'sesion' });
   assert.match((await A.usar('tomar_paso', { id: 'otro' })).t, /La base de datos la toco yo/);
-  assert.match((await A.motivo('.stepnod-reglas.md'))!, /solo lo cambia el usuario/);
+  assert.match((await A.motivo(AGENTE.reglas))!, /solo lo cambia el usuario/);
 
   // Editar el plan desde el diagrama
   const E = sesion('E');
-  fs.rmSync(f('.stepnod-reglas.md'));
+  fs.rmSync(f(AGENTE.reglas));
   const revisiones = () => Object.fromEntries(plan().pasos.map(p => [p.id, p.revision]));
   const ed = (e: object, revs = revisiones()) => editar(raiz, { plan: plan().id, revisiones: revs, ...e } as any);
   const tx = (titulo: string, x = {}) => ({ titulo, descripcion: 'haz ' + titulo, comprobacion: 'prueba', archivos: [titulo + '.ts'], ...x });
@@ -308,7 +319,7 @@ try {
   ed({ tipo: 'adelantar', id: 'a', a: 'b' });
   assert.deepEqual([paso('a').depende_de, paso('b').depende_de], [[], ['a']]);
 
-  // Copilot no cambia nada sin conocer las ediciones; las recibe una sola vez y solo quien lleva el plan
+  // el agente no cambia nada sin conocer las ediciones; las recibe una sola vez y solo quien lleva el plan
   assert.doesNotMatch((await B.usar('esperar_avances')).t, /PLAN EDITADO/);
   r = await E.usar('revisar_paso', { id: 'a', titulo: 'pisado' }) as any;
   assert.ok((r as any).e);
@@ -316,7 +327,7 @@ try {
   assert.equal(paso('a').titulo, 'a');
   assert.doesNotMatch((await E.usar('esperar_avances')).t, /PLAN EDITADO/);
 
-  // Modificar el paso que Copilot está solicitando: sigue esperando y se entera al aprobarlo
+  // Modificar el paso que el agente está solicitando: sigue esperando y se entera al aprobarlo
   r = E.usar('solicitar_aprobacion', { id: 'a' });
   await espera(600);
   const viejas = revisiones();
@@ -336,7 +347,7 @@ try {
   assert.throws(() => ed({ tipo: 'anadir', datos: tx('f'), depende_de: ['c'], antes_de: ['b'] }), /círculo/);
   assert.throws(() => editar(raiz, { plan: 'otro', revisiones: {}, tipo: 'quitar', id: 'c' }), /ya no es el actual/);
 
-  // Añadir entre dos, sin todos los datos: Copilot lo completa antes de pedir la aprobación
+  // Añadir entre dos, sin todos los datos: el agente lo completa antes de pedir la aprobación
   assert.deepEqual(ed({ tipo: 'anadir', datos: tx('Revisión ñ', { comprobacion: '', archivos: ['', ' '] }), depende_de: ['b'], antes_de: ['c'] }), { id: 'revision-n', terminado: false });
   assert.equal(plan().pasos.map(p => p.id).join(), 'a,b,revision-n,c');
   assert.deepEqual([paso('revision-n').porCompletar, paso('c').depende_de], [true, ['b', 'a', 'revision-n']]);
@@ -359,7 +370,7 @@ try {
   assert.deepEqual(plan().pasos.map(p => p.id), ['a', 'b', 'dos', 'revision-n-2', 'c'], 'no se reutiliza un id retirado');
   assert.deepEqual(paso('c').depende_de, ['b', 'a', 'dos', 'revision-n-2']);
 
-  // Quitar: solo los pasos del usuario. Lo que Copilot esperaba y ha quedado bloqueado se le devuelve.
+  // Quitar: solo los pasos del usuario. Lo que el agente esperaba y ha quedado bloqueado se le devuelve.
   assert.throws(() => ed({ tipo: 'quitar', id: 'c' }), /añadiste tú/);
   ed({ tipo: 'quitar', id: 'revision-n-2' });
   assert.deepEqual(paso('c').depende_de, ['b', 'a', 'dos']);
@@ -371,14 +382,14 @@ try {
   // Un plan nuevo no se lleva por delante lo que el usuario acaba de editar, y el editado queda en el historial
   ed({ tipo: 'quitar', id: 'previo' });
   assert.match((await E.usar('presentar_plan', cadenaABC)).t, /No se ha hecho nada[^]*Ha quitado "previo"/);
-  const antesHist = fs.readdirSync(f('.stepnod-copilot/historial')).length;
+  const antesHist = fs.readdirSync(f(AGENTE.carpeta + '/historial')).length;
   assert.equal((await E.usar('presentar_plan', cadenaABC)).e, false);
   ed({ tipo: 'modificar', id: 'a', datos: tx('A'), depende_de: [] });
   await E.usar('esperar_avances');
   assert.equal((await E.usar('presentar_plan', cadenaABC)).e, false);
-  assert.equal(fs.readdirSync(f('.stepnod-copilot/historial')).length, antesHist + 2);
+  assert.equal(fs.readdirSync(f(AGENTE.carpeta + '/historial')).length, antesHist + 2);
 
-  // Plan terminado: se avisa de que Copilot puede no estar atento, y otra conversación ve el paso nuevo
+  // Plan terminado: se avisa de que el agente puede no estar atento, y otra conversación ve el paso nuevo
   const acabado = plan();
   for (const p of acabado.pasos) p.estado = 'hecho';
   guardarPlan(raiz, acabado);
@@ -388,10 +399,10 @@ try {
   assert.doesNotMatch(cont, /PLAN EDITADO/);
   assert.equal(plan().ediciones, undefined);
 
-  // Decisiones tomadas cuando Copilot ya ha respondido: hay que saber que nadie las recogerá
+  // Decisiones tomadas cuando el agente ya ha respondido: hay que saber que nadie las recogerá
   const F = sesion('F'), G = sesion('G');
   const atiende = () => atendido(raiz, plan()), repetir = () => { const q = plan(); reiniciar(q.pasos[0]); guardarPlan(raiz, q); };
-  const caduca = () => fs.utimesSync(f('.stepnod-copilot/actividad'), new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
+  const caduca = () => fs.utimesSync(f(AGENTE.carpeta + '/actividad'), new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
   assert.equal((await F.usar('presentar_plan', { titulo: 'atención', contexto: 'c', pasos: [def('p'), def('q')] })).e, false);
   assert.equal(atiende(), true);
   caduca();
@@ -404,8 +415,8 @@ try {
   orden('q', 'aceptar', { ejecutor: 'agente' });
   assert.deepEqual([atiende(), sinRecoger(paso('q'))], [true, true], 'mientras desarrolla otro paso, volverá');
   assert.equal(await F.puede('Bash', { command: 'ls' }), true);
-  assert.ok(Date.now() - fs.statSync(f('.stepnod-copilot/actividad')).mtimeMs < 20_000, 'sus comandos también cuentan');
-  // Los subagentes trabajan dentro del paso de su conversación, con las mismas reglas, y no manejan el plan
+  assert.ok(Date.now() - fs.statSync(f(AGENTE.carpeta + '/actividad')).mtimeMs < 20_000, 'sus comandos también cuentan');
+  if (COPILOT) { // Los subagentes trabajan dentro del paso de su conversación, con las mismas reglas, y no manejan el plan
   const crudo = async (x: object) => { const { codigo, s } = await hookCrudo(JSON.stringify({ hook_event_name: 'PreToolUse', cwd: raiz, ...x })); assert.equal(codigo, 0); return s ? JSON.parse(s) : {}; };
   const hijo = (madre: string, tool_name: string, tool_input: object) => crudo({ session_id: 'hijo', agent_id: 'hijo', parent_agent_id: madre, tool_name, tool_input });
   assert.equal((await hijo('F', 'Bash', { command: 'ls' })).permissionDecision, undefined);
@@ -416,6 +427,7 @@ try {
   assert.equal(atiende(), true);
   await crudo({ hook_event_name: 'Stop', session_id: 'F' });
   assert.equal(atiende(), false);
+  }
   // Se interrumpe la espera de la revisión y después se piden correcciones
   F.usar('completar_paso', { id: 'p', resumen: 'r', resultado: 'ok' });
   await espera(1500);
@@ -449,7 +461,67 @@ try {
   caduca();
   await A.usar('esperar_avances');
   assert.equal(atiende(), false, 'lo que hagan otras sesiones no cuenta');
-  console.log('OK: servidores y hook');
+  // Comprobación: el agente propone, el usuario decide y el resultado lo pone la extensión
+  const K = sesion('K');
+  assert.equal((await K.usar('presentar_plan', { titulo: 'comprobar', contexto: 'c', pasos: [
+    { ...def('k1'), comando: ' npm test \n k1 ' }, { ...def('k2'), comprobacion_manual: ['Mirar x', ' '] }, def('k3'), { ...def('k4'), comando: 'viejo' }, def('k5')] })).e, false);
+  assert.deepEqual([paso('k1').comando, paso('k2').manual, paso('k3').comando, paso('k3').manual], ['npm test k1', [{ texto: 'Mirar x' }], undefined, undefined]);
+  const prueba = (id: string, estado: string, x = {}) => anotarPrueba(raiz, plan().id, id, paso(id).revision, { comando: paso(id).comando!, estado, segundos: 1, salida: 'detalle del fallo', cuando: 1, ...x } as any);
+  const empezar = async (id: string, x = {}) => { orden(id, 'aceptar', { ejecutor: 'agente', ...x }); return (await K.usar('solicitar_aprobacion', { id })).t; };
+  assert.match(await empezar('k1', { comando: 'npm test k1' }), /^APROBADO[^]*ejecutará: npm test k1/);
+  r = K.usar('completar_paso', { id: 'k1', resumen: 'r', resultado: 'ok' });
+  await espera(1200);
+  assert.deepEqual([paso('k1').estado, await K.puede()], ['comprobando', false], 'mientras se comprueba no se edita');
+  assert.equal(orden('k1', 'aprobar'), false);
+  assert.equal(prueba('k1', 'bien', { comando: 'otro' }), false, 'el resultado de otro comando no vale');
+  assert.equal(prueba('k1', 'mal', { codigo: 1 }), true);
+  assert.equal(paso('k1').estado, 'revision', 'si falla decide el usuario, aunque no pidiera revisar');
+  assert.equal(orden('k1', 'comprobar', { comando: ' ' }), false);
+  orden('k1', 'comprobar', { comando: 'npm test k1 --todo' });
+  assert.deepEqual([paso('k1').estado, paso('k1').comando, paso('k1').prueba], ['comprobando', 'npm test k1 --todo', undefined]);
+  prueba('k1', 'mal', { codigo: 7 });
+  assert.equal(orden('k1', 'corregir', { comentario: '' }), true, 'basta con el error');
+  assert.match((await r).t, /^CORRECCIONES[^]*falló con el código 7[^]*detalle del fallo/);
+  r = K.usar('completar_paso', { id: 'k1', resumen: 'r', resultado: 'ok' });
+  await espera(1200);
+  assert.equal(paso('k1').prueba, undefined, 'la entrega nueva se comprueba de nuevo');
+  prueba('k1', 'bien', { codigo: 0 });
+  assert.match((await r).t, /^Paso completado\. La comprobación "npm test k1 --todo" terminó bien/);
+  // Manual: obliga a revisar y guarda lo que el usuario marcó
+  await empezar('k2', { revisar: false, comando: '', manual: ['Mirar x', 'Mirar y'] });
+  r = K.usar('completar_paso', { id: 'k2', resumen: 'r', resultado: 'ok' });
+  await espera(1200);
+  assert.equal(paso('k2').estado, 'revision');
+  assert.equal(orden('k2', 'corregir', { comentario: '' }), false, 'sin error hay que decir qué corregir');
+  orden('k2', 'aprobar', { marcados: [1] });
+  assert.match((await r).t, /por bueno/);
+  assert.deepEqual(paso('k2').manual!.map(m => m.bien), [false, true]);
+  // Dar por bueno un fallo; quitar el comando; y el usuario que hace el paso también lo comprueba
+  await empezar('k3', { comando: 'x' });
+  r = K.usar('completar_paso', { id: 'k3', resumen: 'r', resultado: 'ok' });
+  await espera(1200);
+  prueba('k3', 'tiempo', { segundos: 600 });
+  orden('k3', 'aprobar');
+  assert.match((await r).t, /por bueno[^]*se cortó a los 10 minutos/);
+  await empezar('k4', { comando: '' });
+  assert.equal(paso('k4').comando, undefined);
+  assert.match((await K.usar('completar_paso', { id: 'k4', resumen: 'r', resultado: 'ok' })).t, /^Paso completado/);
+  orden('k5', 'aceptar', { ejecutor: 'humano', comando: 'c5', revisar: true });
+  orden('k5', 'terminar', { comentario: 'mío' });
+  assert.equal(paso('k5').estado, 'comprobando');
+  prueba('k5', 'mal', { codigo: 1 });
+  orden('k5', 'corregir', { comentario: '' });
+  assert.deepEqual([paso('k5').estado, paso('k5').porCorregir], ['en_desarrollo', undefined], 'sigue el usuario, no el agente');
+  orden('k5', 'terminar', { comentario: 'mío' });
+  prueba('k5', 'bien', { codigo: 0 });
+  assert.deepEqual([paso('k5').estado, paso('k5').resumen], ['hecho', 'mío']);
+  // Dividir pasa la comprobación a la segunda parte y unir las junta
+  assert.equal((await K.usar('presentar_plan', { titulo: 'partes', contexto: 'c', pasos: [{ ...def('m1'), comando: 'a', comprobacion_manual: ['v'] }, { ...def('m2', ['m1']), comando: 'b' }] })).e, false);
+  ed({ tipo: 'dividir', id: 'm1', partes: [tx('Uno'), tx('Dos')], seguidas: true });
+  assert.deepEqual([paso('m1').comando, paso('m1').manual, paso('dos').comando, paso('dos').manual], [undefined, undefined, 'a', [{ texto: 'v' }]]);
+  ed({ tipo: 'unir', id: 'dos', con: 'm2', datos: tx('Junto') });
+  assert.equal(paso('dos').comando, 'a && b');
+  console.log('OK: servidores y hook de ' + AGENTE.producto);
 } finally {
   await Promise.all(servidores.map(s => new Promise(ok => { s.on('exit', ok); s.kill(); })));
   fs.rmSync(raiz, { recursive: true, force: true });

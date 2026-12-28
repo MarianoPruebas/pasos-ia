@@ -1,10 +1,11 @@
 // Copias de los archivos antes y después de cada paso, para que el usuario vea qué cambió.
-// Viven en .stepnod-copilot/copias (Git la ignora) y se borran al presentar otro plan.
+// Viven en CARPETA/copias (Git la ignora) y se borran al presentar otro plan.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { CARPETA, HOOKS, Cambio, Paso, Plan, anunciado, bloqueos, dentro } from './nucleo';
+import { AGENTE } from '#agente/agente';
+import { CARPETA, Cambio, Paso, Plan, anunciado, bloqueos, dentro } from './nucleo';
 
 export type Lado = 'antes' | 'despues';
 interface Ficha { archivo: string; existe: boolean; /** Demasiado grande para copiarlo: solo se sabe si cambió. */ sello?: string }
@@ -101,15 +102,17 @@ function anadirDeGit(raiz: string, plan: Plan, p: Paso, ahora: EstadoGit | undef
   const { cabeza, prefijo, archivos } = antes;
   const candidatos = new Set(Object.keys({ ...archivos, ...ahora.archivos }).filter(f => archivos[f] !== ahora.archivos[f]));
   if (ahora.cabeza !== cabeza) { // hubo commits
+    // Al guardar otro paso en Git, sus archivos no son de este.
+    const ajenos = new Set(plan.pasos.filter(q => q !== p).flatMap(q => q.cambios?.map(c => c.archivo) ?? []));
     try {
-      for (const f of git(raiz, 'diff', '--name-only', '-z', '--no-renames', '--relative', cabeza, ahora.cabeza).toString().split('\0')) if (f) candidatos.add(f);
+      for (const f of git(raiz, 'diff', '--name-only', '-z', '--no-renames', '--relative', cabeza, ahora.cabeza).toString().split('\0')) if (f && !ajenos.has(f)) candidatos.add(f);
     } catch { /* la cabeza anterior ya no existe */ }
   }
   // Lo que ya tiene copia, aquí o en otro paso, tiene dueño conocido.
   const conocidos = new Set(plan.pasos.flatMap(q => fichas(raiz, plan.id, q.id).map(f => f.archivo.toLowerCase())));
   const sinCopia: Cambio[] = [];
   for (const rel of [...candidatos].slice(0, 200)) {
-    if (conocidos.has(rel.toLowerCase()) || rel.startsWith(`${CARPETA}/`) || rel === HOOKS) continue;
+    if (conocidos.has(rel.toLowerCase()) || rel.startsWith(`${CARPETA}/`) || (AGENTE.control as readonly string[]).includes(rel.toLowerCase())) continue;
     if (plan.pasos.some(q => q !== p && q.estado !== 'pendiente' && anunciado(raiz, q, path.join(raiz, rel)))) continue;
     if (archivos[rel] !== undefined) { // ya tenía cambios sin confirmar: no se sabe cómo era
       sinCopia.push({ archivo: rel, tipo: fs.existsSync(path.join(raiz, rel)) ? 'modificado' : 'borrado', anunciado: anunciado(raiz, p, path.join(raiz, rel)), visible: false });
@@ -138,6 +141,11 @@ export function calcularCambios(raiz: string, plan: Plan, p: Paso, ahora: Estado
     });
   }
   return cambios.sort((x, y) => Number(x.anunciado) - Number(y.anunciado) || x.archivo.localeCompare(y.archivo));
+}
+
+/** Archivos que ya tenían cambios sin confirmar en Git al empezar el paso. */
+export function suciosAntes(raiz: string, plan: Plan, p: Paso): string[] {
+  try { return Object.keys((JSON.parse(fs.readFileSync(rutaGit(raiz, plan.id, p.id), 'utf8')) as EstadoGit | null)?.archivos ?? {}); } catch { return []; }
 }
 
 // --- Deshacer un paso -------------------------------------------------------

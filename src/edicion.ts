@@ -1,4 +1,5 @@
 // Cambios que el usuario hace en el plan desde el diagrama. Solo afectan a pasos sin empezar.
+import { AGENTE } from '#agente/agente';
 import type { Paso, Plan } from './nucleo.ts';
 import { archivosComunes, bloqueos, conCerrojo, dentro, guardarPlan, leerPlan, terminado } from './nucleo.ts';
 
@@ -42,7 +43,7 @@ function limpiar(raiz: string, t: Textos): Textos {
   return r;
 }
 
-/** Pone los textos. Lo que el usuario deje en blanco tendrá que completarlo Copilot. */
+/** Pone los textos. Lo que el usuario deje en blanco tendrá que completarlo el agente. */
 function escribir(p: Paso, t: Textos, nuevo = false) {
   const faltan = !t.comprobacion || (!t.archivos.length && (nuevo || p.archivos.length > 0 || !!p.porCompletar));
   Object.assign(p, t);
@@ -74,8 +75,8 @@ function retirar(plan: Plan, p: Paso) {
   (plan.retirados ??= []).push(p.id);
 }
 
-/** Aplica el cambio y lo anota para contárselo a Copilot. Falla sin tocar nada si el resultado no es válido. */
-export function editar(raiz: string, e: Edicion): { id: string; /** El plan ya había terminado: puede que Copilot no esté atento. */ terminado: boolean } {
+/** Aplica el cambio y lo anota para contárselo al agente. Falla sin tocar nada si el resultado no es válido. */
+export function editar(raiz: string, e: Edicion): { id: string; /** El plan ya había terminado: puede que el agente no esté atento. */ terminado: boolean } {
   return conCerrojo(raiz, () => {
     const plan = leerPlan(raiz);
     if (!plan || plan.id !== e.plan) throw new Error('Este plan ya no es el actual.');
@@ -127,6 +128,10 @@ export function editar(raiz: string, e: Edicion): { id: string; /** El plan ya h
         }
         if (e.seguidas) esperarA(segunda, [foco.id], 'es la continuación de ese paso');
         if (foco.sugerido) segunda.sugerido = foco.sugerido;
+        // La comprobación original pasa a la segunda parte, igual que en el formulario.
+        Object.assign(segunda, { ...(foco.comando ? { comando: foco.comando } : {}), ...(foco.manual ? { manual: foco.manual } : {}) });
+        delete foco.comando;
+        delete foco.manual;
         if (foco.anadido) segunda.anadido = true;
         escribir(foco, una, true);
         delete foco.deshecho;
@@ -138,6 +143,8 @@ export function editar(raiz: string, e: Edicion): { id: string; /** El plan ya h
         foco = editable(e.id);
         const otro = editable(e.con);
         if (otro === foco) throw new Error('Elige otro paso.');
+        if (otro.comando && otro.comando !== foco.comando) foco.comando = foco.comando ? `${foco.comando} && ${otro.comando}` : otro.comando;
+        if (otro.manual) foco.manual = [...foco.manual ?? [], ...otro.manual];
         if (!foco.archivos.length) foco.archivos = otro.archivos;
         if (otro.porCompletar) foco.porCompletar = true;
         escribir(foco, limpiar(raiz, e.datos));
@@ -170,7 +177,7 @@ export function editar(raiz: string, e: Edicion): { id: string; /** El plan ya h
       }
       case 'quitar': {
         foco = editable(e.id);
-        if (!foco.anadido) throw new Error('Solo se quitan los pasos que añadiste tú. Los de Copilot puedes omitirlos.');
+        if (!foco.anadido) throw new Error(`Solo se quitan los pasos que añadiste tú. Los de ${AGENTE.nombre} puedes omitirlos.`);
         for (const p of plan.pasos) if (p.depende_de.includes(foco.id)) {
           esperarA(p, foco.depende_de);
           noEsperarA(p, foco.id);

@@ -1,11 +1,14 @@
 (() => {
   const vscode = acquireVsCodeApi();
   const app = document.getElementById('app');
+  /** Cómo se llaman el agente y la extensión: lo pone extension.ts. */
+  const { agente: AGENTE, programa: PROGRAMA, marca: MARCA, chat: EL_CHAT, nuevo: UN_CHAT } = app.dataset;
   const HUECO = 28, MARGEN = 24;
   const TEXTO = {
     hecho: ['check', 'Hecho'], en_desarrollo: ['giro', 'En desarrollo'], cambios: ['lapiz', 'Cambios pedidos'],
     omitido: ['raya', 'Omitido'], espera: ['campana', 'Espera tu aprobación'], aceptado: ['reloj', 'Aceptado, en cola'],
-    sin_abrir: ['flecha', 'Falta iniciar la otra sesión'], sin_copilot: ['flecha', 'Falta que Copilot continúe'], preparando_guia: ['giro', 'Copilot prepara tu guía'], tuyo: ['aviso', 'Te toca a ti'],
+    sin_abrir: ['flecha', 'Falta iniciar la otra sesión'], sin_atender: ['flecha', `Falta que ${AGENTE} continúe`], preparando_guia: ['giro', `${AGENTE} prepara tu guía`], tuyo: ['aviso', 'Te toca a ti'],
+    comprobando: ['giro', 'Comprobando'], fallo: ['cruz', 'La comprobación no salió bien'],
     revision: ['ojo', 'Espera tu revisión'], permiso: ['llave', 'Pide tocar otros archivos'],
     a_medias: ['reloj', 'Quedó a medias'], sin_empezar: ['circulo', 'Sin empezar'], sin_revisar: ['ojo', 'Quedó sin revisar'],
     listo: ['circulo', 'Listo para revisar'], bloqueado: ['candado', 'Bloqueado'],
@@ -17,7 +20,7 @@
     flecha: 'M3 8h9M8.5 4.5L12 8l-3.5 3.5', candado: 'M4 7.5h8V13H4zM5.5 7.5v-2a2.5 2.5 0 0 1 5 0v2', circulo: 'M8 3a5 5 0 1 1 0 10A5 5 0 0 1 8 3z',
     ojo: 'M1.8 8C3.5 5 5.6 3.8 8 3.8S12.5 5 14.2 8C12.5 11 10.4 12.2 8 12.2S3.5 11 1.8 8zM8 6.2a1.8 1.8 0 1 1 0 3.6a1.8 1.8 0 0 1 0-3.6z',
     llave: 'M5.2 5.6a2.4 2.4 0 1 1 0 4.8a2.4 2.4 0 0 1 0-4.8zM7.6 8H14v2.2M11.5 8v1.8',
-    aviso: 'M8 3v6M8 12v.6', agente: 'M3.5 6h9v6.5h-9zM8 6V3.5M6 8.7v1M10 8.7v1', sesion: 'M2.5 3.5h11V11H7l-3 2.5V11H2.5z',
+    cruz: 'M4 4l8 8M12 4l-8 8', aviso: 'M8 3v6M8 12v.6', agente: 'M3.5 6h9v6.5h-9zM8 6V3.5M6 8.7v1M10 8.7v1', sesion: 'M2.5 3.5h11V11H7l-3 2.5V11H2.5z',
     humano: 'M8 2.8a2.4 2.4 0 1 1 0 4.8a2.4 2.4 0 0 1 0-4.8zM3.5 13.5c0-2.6 2-4 4.5-4s4.5 1.4 4.5 4',
     guia: 'M8 4.5C6.5 3.3 4.5 3 2.5 3.2v9c2-.2 4 .1 5.5 1.3 1.5-1.2 3.5-1.5 5.5-1.3v-9C11.5 3 9.5 3.3 8 4.5zM8 4.5v9',
   };
@@ -32,21 +35,26 @@
   /** Formulario para editar el plan. Se conserva aunque el usuario mire otros pasos. */
   let edicion, numero = 0;
   const borradores = {}, elecciones = {};
-  const QUIEN = { agente: 'Este agente', sesion: 'Otra sesión de Copilot', humano: 'Tú', guia: 'Tú, con código y guía' };
+  /** Cómo se comprobará cada paso, mientras se decide, y qué puntos manuales ha marcado el usuario. */
+  const pruebas = {}, marcas = {};
+  const QUIEN = { agente: 'Este agente', sesion: `Otra sesión de ${AGENTE}`, humano: 'Tú', guia: 'Tú, con código y guía' };
   const OPCIONES = [
     ['agente', 'Este agente', 'Sigue la conversación que hizo el plan.'],
-    ['sesion', 'Otra sesión de Copilot', 'Se abre un chat nuevo solo para este paso.'],
+    ['sesion', `Otra sesión de ${AGENTE}`, `Se abre ${UN_CHAT} solo para este paso.`],
     ['humano', 'Yo, por mi cuenta', 'Lo desarrollas tú y avisas al terminar.'],
-    ['guia', 'Yo, con código y guía', 'Copilot te da el código fuente y las instrucciones.'],
+    ['guia', 'Yo, con código y guía', `${AGENTE} te da el código fuente y las instrucciones.`],
   ];
 
   // En un plan del historial solo importa cómo quedó cada paso.
-  const situacion = p => datos.archivado ? (p.estado === 'hecho' || p.estado === 'omitido' ? p.estado : p.estado === 'revision' ? 'sin_revisar'
+  const situacion = p => datos.archivado ? (p.estado === 'hecho' || p.estado === 'omitido' ? p.estado : p.estado === 'revision' || p.estado === 'comprobando' ? 'sin_revisar'
     : p.estado === 'pendiente' || p.estado === 'cambios' ? 'sin_empezar' : 'a_medias') : situacionActual(p);
-  const situacionActual = p => p.sinCopilot ? 'sin_copilot' : p.estado === 'aceptado' && p.ejecutor === 'sesion' ? 'sin_abrir'
+  const situacionActual = p => p.sinAtender ? 'sin_atender' : p.estado === 'aceptado' && p.ejecutor === 'sesion' ? 'sin_abrir'
     : p.estado === 'en_desarrollo' && p.deHumano ? 'tuyo'
     : p.estado === 'en_desarrollo' && p.peticion ? 'permiso'
+    : p.estado === 'revision' && fallida(p) ? 'fallo'
     : p.estado !== 'pendiente' ? p.estado : p.faltan.length ? 'bloqueado' : p.esperando ? 'espera' : 'listo';
+
+  const fallida = p => !!p.prueba && p.prueba.estado !== 'bien';
 
   function el(tag, props = {}, ...hijos) {
     const e = Object.assign(document.createElement(tag), props);
@@ -231,21 +239,21 @@
     return c;
   }
 
-  /** Lo que espera algo del usuario. Primero, lo que tiene a Copilot parado. */
-  const PARADOS = ['espera', 'permiso', 'revision'];
-  const ORDEN_TURNO = [...PARADOS, 'sin_copilot', 'sin_abrir', 'tuyo', 'listo'];
+  /** Lo que espera algo del usuario. Primero, lo que tiene al agente parado. */
+  const PARADOS = ['espera', 'permiso', 'fallo', 'revision'];
+  const ORDEN_TURNO = [...PARADOS, 'sin_atender', 'sin_abrir', 'tuyo', 'listo'];
   const pendientes = pasos => pasos.filter(p => ORDEN_TURNO.includes(situacion(p))).sort((a, b) => ORDEN_TURNO.indexOf(situacion(a)) - ORDEN_TURNO.indexOf(situacion(b)));
   function turno(pasos) {
     const mios = pendientes(pasos);
     const cuantos = (...s) => mios.filter(p => s.includes(situacion(p))).length;
-    const frases = [[cuantos('espera', 'listo'), 'paso espera tu decisión', 'pasos esperan tu decisión'], [cuantos('permiso'), 'paso pide permiso', 'pasos piden permiso'], [cuantos('revision'), 'paso por revisar', 'pasos por revisar'],
-      [cuantos('sin_copilot'), 'paso espera a que Copilot continúe', 'pasos esperan a que Copilot continúe'],
+    const frases = [[cuantos('espera', 'listo'), 'paso espera tu decisión', 'pasos esperan tu decisión'], [cuantos('permiso'), 'paso pide permiso', 'pasos piden permiso'], [cuantos('fallo'), 'comprobación no salió bien', 'comprobaciones no salieron bien'], [cuantos('revision'), 'paso por revisar', 'pasos por revisar'],
+      [cuantos('sin_atender'), `paso espera a que ${AGENTE} continúe`, `pasos esperan a que ${AGENTE} continúe`],
       [cuantos('sin_abrir'), 'sesión por iniciar', 'sesiones por iniciar'],
       [cuantos('tuyo'), 'paso para que lo desarrolles tú', 'pasos para que los desarrolles tú']]
       .filter(f => f[0]).map(([n, uno, varios]) => `${n} ${n === 1 ? uno : varios}`);
     const d = el('div', { className: `turno${mios.length ? ' pendiente' : ''}` });
     if (!mios.length) {
-      d.append(el('span', { textContent: pasos.every(p => p.estado === 'hecho' || p.estado === 'omitido') ? 'Plan terminado.' : 'Nada pendiente de ti. Continúa Copilot.' }));
+      d.append(el('span', { textContent: pasos.every(p => p.estado === 'hecho' || p.estado === 'omitido') ? 'Plan terminado.' : `Nada pendiente de ti. Continúa ${AGENTE}.` }));
       return d;
     }
     const i = mios.findIndex(p => p.id === elegido);
@@ -283,18 +291,27 @@
       if (p.choca.length) lista.push([`Comparte archivos con: ${p.choca.join(', ')}`]);
       lista.push(['Aceptar y que lo haga:']);
       for (const [valor, texto] of OPCIONES) lista.push([texto, () => aceptar(plan, p, valor)]);
+      if (comandoDe(p)) lista.push([`Al terminar se ejecutará: ${comandoDe(p)}`]);
       lista.push(['Otras opciones:'], ['Pedir cambios...', () => pedirCambios(p)],
         ['Omitir', () => mandar(plan, p, 'omitir')]);
     }
-    if (sit === 'revision') lista.push(['Dar por bueno', () => mandar(plan, p, 'aprobar')], ['Pedir correcciones...', () => pedirCambios(p)]);
+    if (sit === 'fallo') lista.push(...(p.deHumano ? [['Seguir trabajando en él', () => mandar(plan, p, 'corregir', { comentario: '' })]] : [[`Enviar el error a ${AGENTE}`, () => mandar(plan, p, 'corregir', { comentario: '' })]]));
+    if (p.estado === 'revision' && !datos.archivado) {
+      lista.push([sit === 'fallo' ? 'Dar por bueno igualmente' : 'Dar por bueno', () => darPorBueno(plan, p)]);
+      if (p.paraCommit && sit === 'revision') lista.push(['Dar por bueno y hacer commit...', () => pedirCommit(p)]);
+      if (!p.deHumano) lista.push(['Pedir correcciones...', () => pedirCambios(p)]);
+      if (p.comando) lista.push(['Comprobar otra vez', () => mandar(plan, p, 'comprobar', { comando: p.comando })]);
+    }
+    if (p.estado === 'hecho' && p.paraCommit) lista.push(['Hacer commit...', () => pedirCommit(p)]);
+    if (sit === 'comprobando') lista.push(['Parar la comprobación', pararPrueba], ['Ver la salida', verSalida]);
     if (sit === 'permiso') lista.push(['Permitir los archivos', () => mandar(plan, p, 'permitir')], ['No permitir', () => mandar(plan, p, 'denegar', { comentario: '' })]);
     if (p.cambios?.some(c => c.visible)) lista.push(['Ver los cambios', () => vscode.postMessage({ tipo: 'verCambios', id: p.id })]);
     if (sit === 'bloqueado') lista.push([`Antes debe terminar: ${p.faltan.map(id => plan.pasos.find(x => x.id === id).titulo).join(', ')}`]);
-    if (sit === 'sin_copilot') lista.push(['Abrir Copilot para continuar', continuar]);
+    if (sit === 'sin_atender') lista.push([`Abrir ${AGENTE} para continuar`, continuar]);
     if (sit === 'sin_abrir') lista.push(['Abrir la sesión otra vez', () => vscode.postMessage({ tipo: 'abrirSesion', id: p.id })]);
     if (p.guia) lista.push(['Ver guía completa', () => vscode.postMessage({ tipo: 'verGuia', id: p.id })]);
-    if (sit === 'tuyo') lista.push(['Marcar como terminado', () => mandar(plan, p, 'terminar', { comentario: borradores[`${plan.id}/${p.id}/${p.revision}`] ?? '' })]);
-    if (!datos.archivado && ['aceptado', 'preparando_guia', 'en_desarrollo', 'revision'].includes(p.estado)) lista.push(['Reasignar', () => mandar(plan, p, 'reasignar')]);
+    if (sit === 'tuyo') lista.push([p.comando ? 'Terminar y comprobar' : 'Marcar como terminado', () => mandar(plan, p, 'terminar', { marcados: marcados(p), comentario: borradores[`${plan.id}/${p.id}/${p.revision}`] ?? '' })]);
+    if (!datos.archivado && ['aceptado', 'preparando_guia', 'en_desarrollo', 'comprobando', 'revision'].includes(p.estado)) lista.push(['Reasignar', () => mandar(plan, p, 'reasignar')]);
     if (p.deshacible && !p.seApoyan.length) lista.push(['Deshacer paso...', () => pedirAExtension('deshacer', p)]);
     if (p.recuperable) lista.push(['Recuperar lo deshecho', () => pedirAExtension('recuperar', p)]);
     const cambios = p.editable ? edicionesDe(plan, p) : [];
@@ -375,8 +392,8 @@
       return [el('label', { htmlFor: c.id, textContent: texto }), c];
     };
     const campos = (id, t) => [...campo(id, 'Título', t, 'titulo', 0), ...campo(id, 'Qué hay que hacer', t, 'descripcion', 4),
-      ...campo(id, 'Cómo se comprueba', t, 'comprobacion', 2, 'Si lo dejas en blanco, lo completa Copilot'),
-      ...campo(id, 'Archivos, uno por línea', t, 'archivos', 3, 'Si lo dejas en blanco, los completa Copilot')];
+      ...campo(id, 'Cómo se comprueba', t, 'comprobacion', 2, `Si lo dejas en blanco, lo completa ${AGENTE}`),
+      ...campo(id, 'Archivos, uno por línea', t, 'archivos', 3, `Si lo dejas en blanco, los completa ${AGENTE}`)];
     const casillas = (id, texto, clave, pasos) => pasos.length ? el('fieldset', { className: 'casillas' }, el('legend', { textContent: texto }), ...pasos.map(p => el('label', { className: 'opcion' },
       el('input', { type: 'checkbox', id: `ed-${id}-${p.id}`, checked: e[clave].includes(p.id), onchange: ev => {
         e[clave] = ev.target.checked ? [...e[clave], p.id] : e[clave].filter(x => x !== p.id);
@@ -390,7 +407,7 @@
     }
     if (e.tipo === 'anadir') f.append(...campos('p', e.datos), casillas('dep', 'Espera a que terminen', 'depende_de', plan.pasos) ?? '',
       casillas('ant', 'Va antes de', 'antes_de', plan.pasos.filter(p => p.editable)) ?? '');
-    if (e.tipo === 'dividir') f.append(el('p', { className: 'texto', textContent: 'Reparte el contenido entre las dos partes. Si prefieres que lo divida Copilot, usa «Pedir cambios» cuando el paso esté listo.' }),
+    if (e.tipo === 'dividir') f.append(el('p', { className: 'texto', textContent: `Reparte el contenido entre las dos partes. Si prefieres que lo divida ${AGENTE}, usa «Pedir cambios» cuando el paso esté listo.` }),
       ...e.partes.map((t, i) => el('fieldset', { className: 'parte' }, el('legend', { textContent: i ? 'Segunda parte' : 'Primera parte' }), ...campos(i ? 'b' : 'a', t))),
       el('label', { className: 'opcion' }, el('input', { type: 'checkbox', id: 'ed-seguidas', checked: e.seguidas, onchange: ev => { e.seguidas = ev.target.checked; tocar(); } }), el('span', { textContent: 'La segunda espera a la primera' })));
     if (e.tipo === 'unir') {
@@ -462,17 +479,61 @@
     elegir(p.id, camino === p.id);
     document.getElementById('nota')?.focus();
   }
-  /** Acepta con las indicaciones escritas en el panel y la preferencia de revisión, también desde el menú. */
+  const lineas = t => t.split('\n').map(x => x.trim()).filter(Boolean);
+  /** Lo elegido en el panel para comprobar el paso. Al principio, lo que propuso el agente o el comando del proyecto. */
+  function pruebaDe(p) {
+    const comando = p.comando ?? datos.comando ?? '', manual = (p.manual ?? []).map(m => m.texto).join('\n');
+    return pruebas[claveDe(p)] ??= { tipo: comando ? manual ? 'ambas' : 'auto' : manual ? 'manual' : 'ninguna', comando, manual };
+  }
+  const conComando = x => x.tipo === 'auto' || x.tipo === 'ambas', conManual = x => x.tipo === 'manual' || x.tipo === 'ambas';
+  const comandoDe = p => { const x = pruebaDe(p); return conComando(x) ? x.comando.trim() : ''; };
+  const manualDe = p => { const x = pruebaDe(p); return conManual(x) ? lineas(x.manual) : []; };
+  const marcados = p => [...marcas[`${claveDe(p)}/${p.ronda}`] ?? []];
+  const darPorBueno = (plan, p) => mandar(plan, p, 'aprobar', { marcados: marcados(p) });
+  const pedirCommit = p => vscode.postMessage({ tipo: 'commit', id: p.id, revision: p.revision, marcados: marcados(p) });
+  const pararPrueba = () => vscode.postMessage({ tipo: 'pararPrueba' });
+  const verSalida = () => vscode.postMessage({ tipo: 'verSalida' });
+
+  /** Acepta con lo que haya elegido y escrito en el panel, también desde el menú. */
   function aceptar(plan, p, ejecutor) {
-    mandar(plan, p, 'aceptar', { ejecutor, revisar: prefs.revisar, indicaciones: ejecutor === 'humano' ? '' : borradores[claveDe(p) + '/i'] ?? '' });
+    mandar(plan, p, 'aceptar', { ejecutor, revisar: prefs.revisar, comando: comandoDe(p), manual: manualDe(p), indicaciones: ejecutor === 'humano' ? '' : borradores[claveDe(p) + '/i'] ?? '' });
   }
   const boton = (clase, textContent, onclick, id = '') => el('button', { className: clase, textContent, onclick, id });
+
+  const PRUEBA = { bien: 'Terminó bien', mal: 'Falló', tiempo: 'Se cortó: tardaba demasiado', parada: 'La paraste', error: 'No se pudo ejecutar' };
+  /** Lo que dio el comando que ejecutó la extensión y lo que el usuario mira por sí mismo. */
+  function comprobado(p) {
+    const r = [], x = p.prueba;
+    if (x) {
+      const bien = x.estado === 'bien';
+      r.push(el('h3', { textContent: 'Comprobación automática' }), el('p', { className: `estado prueba-${bien ? 'bien' : 'mal'}` }, icono(bien ? 'check' : 'cruz', 'marca'),
+        el('span', { textContent: `${PRUEBA[x.estado]}${x.estado === 'mal' ? ` (código ${x.codigo})` : ''}${x.estado === 'error' ? `: ${x.salida}.` : ` en ${String(x.segundos).replace('.', ',')} s`}` })),
+        el('p', {}, el('code', { textContent: x.comando })));
+      if (x.salida && x.estado !== 'error') {
+        const d = el('details', { open: !bien }, el('summary', { textContent: 'Final de la salida' }), el('pre', { tabIndex: 0 }, el('code', { textContent: x.salida })));
+        r.push(d);
+      }
+    } else if (!p.manual) r.push(el('p', { className: p.estado === 'revision' ? 'choque' : 'texto', textContent: p.deHumano ? 'Sin comprobar: este paso no tiene ninguna comprobación.' : `Sin comprobar: solo tienes lo que dice ${AGENTE}.` }));
+    if (p.manual) r.push(...puntos(p));
+    return r;
+  }
+  /** Puntos que mira el usuario. Se pueden marcar mientras decide si el paso está bien. */
+  function puntos(p) {
+    const decide = !datos.archivado && (p.estado === 'revision' || (p.estado === 'en_desarrollo' && p.deHumano));
+    const suyas = marcas[`${claveDe(p)}/${p.ronda}`] ??= new Set();
+    return [el('h3', { textContent: 'Comprobación manual' }), el('div', { className: 'puntos' }, ...p.manual.map((m, i) => el('label', { className: 'opcion' },
+      el('input', { type: 'checkbox', id: `punto-${i}`, checked: decide ? suyas.has(i) : !!m.bien, disabled: !decide, onchange: e => { if (e.target.checked) suyas.add(i); else suyas.delete(i); pintar(); } }),
+      el('span', { textContent: m.texto }))))];
+  }
 
   /** Lo que se hizo en el paso: resumen, comprobación y archivos cambiados. */
   function entrega(p) {
     const r = [];
     if (p.resumen) r.push(el('h3', { textContent: 'Resultado' }), el('p', { className: 'texto', textContent: p.resumen }));
-    if (p.resultado) r.push(el('h3', { textContent: 'Comprobación, según Copilot' }), el('p', { className: 'texto', textContent: p.resultado }));
+    if (p.resultado) r.push(el('h3', { textContent: `Comprobación, según ${AGENTE}` }), el('p', { className: 'texto', textContent: p.resultado }));
+    r.push(...comprobado(p));
+    if (p.commit) r.push(el('h3', { textContent: 'Guardado en Git' }), el('p', { className: 'texto' }, 'Commit ', el('code', { textContent: p.commit.hash }), `, rama ${p.commit.rama}.`));
+    else if (p.estado === 'hecho' && p.paraCommit) r.push(el('h3', { textContent: 'Guardar en Git' }), el('div', { className: 'acciones' }, boton('secundario', 'Hacer commit...', () => pedirCommit(p))));
     if (!p.cambios) return r;
     r.push(el('h3', { textContent: `Archivos cambiados (${p.cambios.length})` }));
     if (!p.cambios.length) r.push(el('p', { className: 'texto', textContent: 'No se ha detectado ningún cambio.' }));
@@ -501,12 +562,15 @@
     if (p.estado === 'revision' || p.estado === 'hecho') d.append(...entrega(p));
     if (p.correcciones) d.append(el('h3', { textContent: 'Correcciones que pediste' }), el('p', { className: 'texto', textContent: p.correcciones }));
     if (p.indicaciones) d.append(el('h3', { textContent: 'Indicaciones que diste' }), el('p', { className: 'texto', textContent: p.indicaciones }));
-    if (sit === 'revision' || sit === 'permiso') d.append(el('h3', { textContent: sit === 'revision' ? 'Qué había que hacer' : 'Qué hay que hacer' }));
+    if (p.estado === 'revision' || sit === 'permiso') d.append(el('h3', { textContent: p.estado === 'revision' ? 'Qué había que hacer' : 'Qué hay que hacer' }));
     d.append(el('p', { className: 'texto', textContent: p.descripcion }));
-    if (sit === 'sin_copilot') d.querySelector('.estado').after(el('p', { className: 'choque', textContent: 'Tu decisión está guardada, pero Copilot ya no está atendiendo el plan. Escribe «continúa el plan de Stepnod» en su conversación o abre una nueva.' }));
-    if (sit === 'sin_abrir') d.append(el('p', { className: 'texto', textContent: 'En el chat nuevo de Copilot, pulsa Enter para enviar el encargo.' }));
+    if (sit === 'sin_atender') d.querySelector('.estado').after(el('p', { className: 'choque', textContent: `Tu decisión está guardada, pero ${AGENTE} ya no está atendiendo el plan. Escribe «continúa el plan de ${MARCA}» en su conversación o abre una nueva.` }));
+    if (sit === 'sin_abrir') d.append(el('p', { className: 'texto', textContent: `En ${EL_CHAT}, pulsa Enter para enviar el encargo.` }));
     if (p.comentario) d.append(el('h3', { textContent: 'Cambios que pediste' }), el('p', { className: 'texto', textContent: p.comentario }));
     if (p.comprobacion) d.append(el('h3', { textContent: 'Cómo se comprueba' }), el('p', { className: 'texto', textContent: p.comprobacion }));
+    if (sit === 'comprobando') d.querySelector('.estado').after(el('p', {}, el('code', { textContent: p.comando })));
+    else if (p.comando && !p.prueba && !p.decidible) d.append(el('p', {}, 'Al terminar se ejecuta ', el('code', { textContent: p.comando })));
+    if (p.manual && !p.decidible && p.estado !== 'revision' && p.estado !== 'hecho') d.append(...puntos(p));
     if (p.depende_de.length) d.append(el('h3', { textContent: 'Depende de' }), el('ul', {}, ...p.depende_de.map(id =>
       el('li', { className: 'texto' }, irA(id), p.motivos?.[id] ? `: ${p.motivos[id]}` : ''))));
     if (p.archivos.length) d.append(el('h3', { textContent: 'Archivos' }), el('ul', {}, ...p.archivos.map((a, i) => el('li', {}, p.abribles?.[i]
@@ -529,7 +593,7 @@
       ? el('p', { className: 'texto', textContent: `Antes tendrías que deshacer lo que se apoya en este paso: ${p.seApoyan.join(', ')}.` })
       : el('div', {}, el('p', { className: 'texto', textContent: 'Devuelve los archivos a como estaban antes del paso. Verás la lista antes de confirmar.' }),
         el('div', { className: 'acciones' }, boton('secundario', 'Deshacer paso...', () => pedirAExtension('deshacer', p)))));
-    if (p.porCompletar && p.estado === 'pendiente') d.append(el('p', { className: 'choque', textContent: 'Faltan la comprobación o los archivos. Copilot los completará cuando le toque este paso.' }));
+    if (p.porCompletar && p.estado === 'pendiente') d.append(el('p', { className: 'choque', textContent: `Faltan la comprobación o los archivos. ${AGENTE} los completará cuando le toque este paso.` }));
     if (p.editable) d.append(el('h3', { textContent: 'Cambiar el plan' }), el('div', { className: 'acciones ediciones' }, ...edicionesDe(plan, p).map(([texto, accion]) => boton('secundario', texto, accion))));
     if (edicionActual()?.tocada) d.prepend(edicionPendiente());
     const pie = decision(plan, p);
@@ -542,10 +606,10 @@
     const sit = situacion(p), clave = claveDe(p);
     const enviar = (accion, extra) => mandar(plan, p, accion, extra);
     const nota = placeholder => el('textarea', { id: 'nota', rows: 3, placeholder, value: borradores[clave] ?? '' });
-    const revisando = sit === 'revision';
+    const revisando = p.estado === 'revision';
     if ((p.decidible || revisando) && pidiendo === clave) {
       const n = nota(revisando ? 'Qué hay que corregir' : 'Qué quieres que cambie en este paso');
-      const pedir = boton('principal', 'Enviar a Copilot', () => {
+      const pedir = boton('principal', `Enviar a ${AGENTE}`, () => {
         const comentario = n.value;
         pidiendo = undefined;
         delete borradores[clave];
@@ -556,8 +620,20 @@
       return el('div', { className: 'pie' }, el('label', { htmlFor: 'nota', textContent: revisando ? 'Pedir correcciones' : 'Pedir cambios' }), n,
         el('div', { className: 'acciones' }, pedir, boton('secundario', 'Cancelar', () => { pidiendo = undefined; pintar(); })));
     }
+    const falta = revisando && (p.manual?.length ?? 0) > marcados(p).length;
+    if (sit === 'fallo') {
+      const c = el('input', { type: 'text', id: 'comando-otra', value: borradores[clave + '/c'] ?? p.comando ?? '', spellcheck: false });
+      const otra = boton('secundario', 'Comprobar otra vez', () => { const comando = c.value; delete borradores[clave + '/c']; enviar('comprobar', { comando }); }, 'comprobar');
+      c.oninput = () => { borradores[clave + '/c'] = c.value; otra.disabled = !c.value.trim(); };
+      otra.disabled = !c.value.trim();
+      return el('div', { className: 'pie' }, el('label', { htmlFor: 'comando-otra', textContent: 'Comando de comprobación' }), c, el('div', { className: 'acciones' },
+        p.deHumano ? boton('principal', 'Seguir trabajando', () => enviar('corregir', { comentario: '' })) : boton('principal', `Enviar el error a ${AGENTE}`, () => enviar('corregir', { comentario: '' })),
+        otra, p.deHumano ? null : boton('secundario', 'Pedir correcciones', () => pedirCambios(p)),
+        boton('secundario', 'Dar por bueno igualmente', () => darPorBueno(plan, p), 'aprobar'), boton('secundario', 'Reasignar', () => enviar('reasignar'))));
+    }
     if (revisando) return el('div', { className: 'pie' }, el('div', { className: 'acciones' },
-      boton('principal', 'Dar por bueno', () => enviar('aprobar'), 'aprobar'), boton('secundario', 'Pedir correcciones', () => pedirCambios(p)),
+      boton('principal', falta ? 'Dar por bueno sin mirarlo todo' : 'Dar por bueno', () => darPorBueno(plan, p), 'aprobar'),
+      p.paraCommit ? boton('secundario', 'Dar por bueno y hacer commit...', () => pedirCommit(p), 'aprobar-commit') : null, boton('secundario', 'Pedir correcciones', () => pedirCambios(p)),
       boton('secundario', 'Reasignar', () => enviar('reasignar'))),
       el('small', { textContent: 'Los pasos que dependen de este esperan a que lo des por bueno.' }));
     if (sit === 'permiso') {
@@ -581,30 +657,46 @@
       const ind = el('textarea', { id: 'indicaciones', rows: 2, placeholder: 'Indicaciones para este paso (opcional)', value: borradores[clave + '/i'] ?? '' });
       ind.setAttribute('aria-label', 'Indicaciones para este paso (opcional)');
       ind.oninput = () => { borradores[clave + '/i'] = ind.value; };
-      const rev = el('label', { className: 'opcion', title: 'Si lo desmarcas, Copilot da el paso por hecho y sigue con el siguiente' },
+      const rev = el('label', { className: 'opcion', title: `Si lo desmarcas, ${AGENTE} da el paso por hecho y sigue con el siguiente` },
         el('input', { type: 'checkbox', id: 'revisar', checked: prefs.revisar, onchange: e => guardarPrefs({ revisar: e.target.checked }) }), el('span', { textContent: 'Revisar el resultado al terminar' }));
+      const x = pruebaDe(p), si = boton('principal', 'Aceptar paso', () => aceptar(plan, p, elecciones[clave] ?? p.sugerido ?? 'agente'), 'aceptar');
+      const tipo = el('select', { id: 'tipo-prueba', onchange: () => { x.tipo = tipo.value; mostrar(); } }, ...[['auto', 'Con un comando'], ['manual', 'La miro yo'], ['ambas', 'Con un comando y la miro yo'], ['ninguna', 'Sin comprobar']]
+        .map(([value, textContent]) => el('option', { value, textContent, selected: value === x.tipo })));
+      const com = el('input', { type: 'text', id: 'comando', value: x.comando, placeholder: 'Por ejemplo: npm test', spellcheck: false, oninput: () => { x.comando = com.value; mostrar(); } });
+      com.setAttribute('aria-label', 'Comando de comprobación');
+      const man = el('textarea', { id: 'manual', rows: 2, value: x.manual, placeholder: 'Qué vas a mirar, un punto por línea', oninput: () => { x.manual = man.value; mostrar(); } });
+      man.setAttribute('aria-label', 'Qué vas a mirar, un punto por línea');
+      const como = el('div', { className: 'como' }, el('label', { htmlFor: 'tipo-prueba', textContent: 'Comprobación al terminar' }), tipo, com, man);
       const mostrar = () => {
+        com.hidden = !conComando(x);
+        man.hidden = !conManual(x);
+        si.disabled = (conComando(x) && !x.comando.trim()) || (conManual(x) && !lineas(x.manual).length);
+        // Lo que hay que mirar a mano obliga a revisar.
+        const casilla = rev.querySelector('input');
+        casilla.disabled = conManual(x);
+        casilla.checked = conManual(x) || prefs.revisar;
         const e = elecciones[clave] ?? p.sugerido ?? 'agente';
         ind.hidden = e === 'humano';
         rev.hidden = e === 'humano' || e === 'guia';
       };
       mostrar();
-      const sugerido = p.sugerido ? el('small', { textContent: `Copilot sugiere: ${OPCIONES.find(o => o[0] === p.sugerido)[1]}.` }) : null;
-      return el('div', { className: 'pie' }, quien, sugerido, ayuda, ind, rev, el('div', { className: 'acciones' },
-        boton('principal', 'Aceptar paso', () => aceptar(plan, p, elecciones[clave] ?? p.sugerido ?? 'agente'), 'aceptar'),
+      const sugerido = p.sugerido ? el('small', { textContent: `${AGENTE} sugiere: ${OPCIONES.find(o => o[0] === p.sugerido)[1]}.` }) : null;
+      return el('div', { className: 'pie' }, quien, sugerido, ayuda, como, ind, rev, el('div', { className: 'acciones' },
+        si,
         boton('secundario', 'Pedir cambios', () => pedirCambios(p)), boton('secundario', 'Omitir', () => enviar('omitir'))));
     }
-    if (!['aceptado', 'preparando_guia', 'en_desarrollo'].includes(p.estado) && sit !== 'sin_copilot') return null;
+    if (!['aceptado', 'preparando_guia', 'en_desarrollo', 'comprobando'].includes(p.estado) && sit !== 'sin_atender') return null;
     const reasignar = boton('secundario', 'Reasignar', () => enviar('reasignar'));
     reasignar.title = 'El paso vuelve a quedar pendiente. Los cambios ya hechos en los archivos se conservan.';
     if (sit === 'tuyo') {
       const n = nota('Por ejemplo: usé otra librería');
       n.oninput = () => { borradores[clave] = n.value; };
-      return el('div', { className: 'pie' }, el('label', { htmlFor: 'nota', textContent: 'Qué debe saber Copilot (opcional)' }), n,
-        el('div', { className: 'acciones' }, boton('principal', 'Marcar como terminado', () => enviar('terminar', { comentario: n.value })), reasignar));
+      return el('div', { className: 'pie' }, el('label', { htmlFor: 'nota', textContent: `Qué debe saber ${AGENTE} (opcional)` }), n,
+        el('div', { className: 'acciones' }, boton('principal', p.comando ? 'Terminar y comprobar' : 'Marcar como terminado', () => enviar('terminar', { comentario: n.value, marcados: marcados(p) })), reasignar));
     }
     const acciones = el('div', { className: 'acciones' });
-    if (sit === 'sin_copilot') acciones.append(boton('principal', 'Abrir Copilot', continuar));
+    if (sit === 'sin_atender') acciones.append(boton('principal', `Abrir ${AGENTE}`, continuar));
+    if (sit === 'comprobando') acciones.append(boton('secundario', 'Ver la salida', verSalida), boton('secundario', 'Parar', pararPrueba));
     if (p.estado === 'cambios') return el('div', { className: 'pie' }, acciones);
     if (sit === 'sin_abrir') acciones.append(boton('principal', 'Abrir la sesión otra vez', () => vscode.postMessage({ tipo: 'abrirSesion', id: p.id })));
     acciones.append(reasignar);
@@ -636,16 +728,16 @@
     const act = document.activeElement, idFoco = act?.id, foco = act?.tagName === 'TEXTAREA' || act?.type === 'text' ? [act.selectionStart, act.selectionEnd] : null;
     app.replaceChildren();
     if (!datos.activo) {
-      app.append(el('div', { className: 'vacio' }, el('h1', { textContent: 'Stepnod no está activado aquí' }),
-        el('p', { textContent: 'Actívalo para que Copilot te muestre su plan y espere tu aprobación.' }),
+      app.append(el('div', { className: 'vacio' }, el('h1', { textContent: `${MARCA} no está activado aquí` }),
+        el('p', { textContent: `Actívalo para que ${PROGRAMA} te muestre su plan y espere tu aprobación.` }),
         el('button', { className: 'principal', textContent: 'Activar en este proyecto', onclick: () => vscode.postMessage({ tipo: 'activar' }) })));
       return;
     }
-    const aviso = datos.pausa ? el('p', { className: 'pausa', textContent: 'Control en pausa: Copilot puede editar sin tu aprobación.' }) : null;
+    const aviso = datos.pausa ? el('p', { className: 'pausa', textContent: `Control en pausa: ${AGENTE} puede editar sin tu aprobación.` }) : null;
     const plan = datos.plan;
     if (!plan) {
       app.append(...(aviso ? [aviso] : []), el('div', { className: 'vacio' }, el('h1', { textContent: 'Todavía no hay un plan' }),
-        el('p', { textContent: 'Abre una conversación nueva de Copilot y pídele un desarrollo. Sus pasos aparecerán aquí.' })));
+        el('p', { textContent: `Abre una conversación nueva de ${PROGRAMA} y pídele un desarrollo. Sus pasos aparecerán aquí.` })));
       return;
     }
     const r = datos.respuesta;
@@ -654,9 +746,9 @@
       if (r.error) Object.assign(edicion, { error: r.error, enviando: false, oculta: false }); else edicion = undefined;
     }
     if (plan.id !== planId) { planId = plan.id; elegido = undefined; menuDe = camino = zoom = ultimaEspera = undefined; antesPorId.clear(); }
-    // Lo nuevo que tiene a Copilot parado se elige solo, salvo que el usuario esté escribiendo.
+    // Lo nuevo que tiene al agente parado se elige solo, salvo que el usuario esté escribiendo.
     const espera = plan.pasos.filter(p => PARADOS.includes(situacion(p))).sort((a, b) => PARADOS.indexOf(situacion(a)) - PARADOS.indexOf(situacion(b)))[0];
-    const claveEspera = espera && [espera.id, espera.revision, situacion(espera), espera.ronda, espera.peticion?.archivos].join('/');
+    const claveEspera = espera && [espera.id, espera.revision, situacion(espera), espera.ronda, espera.prueba?.cuando, espera.peticion?.archivos].join('/');
     const nueva = espera && ultimaEspera !== claveEspera && !(foco && act.value) && !edicionActual();
     if (nueva) { elegido = espera.id; camino = undefined; ultimaEspera = claveEspera; }
     const pedido = datos.elegir;

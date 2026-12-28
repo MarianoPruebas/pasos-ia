@@ -1,9 +1,10 @@
-// Estado compartido entre la extensión, el hook y los servidores MCP (uno por sesión de Copilot).
+// Estado compartido entre la extensión, el hook y los servidores MCP (uno por sesión del agente).
 // Toda modificación de plan.json se hace dentro de conCerrojo.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { AGENTE } from '#agente/agente';
 
-export type Estado = 'pendiente' | 'aceptado' | 'preparando_guia' | 'en_desarrollo' | 'revision' | 'cambios' | 'hecho' | 'omitido';
+export type Estado = 'pendiente' | 'aceptado' | 'preparando_guia' | 'en_desarrollo' | 'comprobando' | 'revision' | 'cambios' | 'hecho' | 'omitido';
 /** agente: la sesión que hizo el plan. sesion: otra sesión. humano: el usuario solo. guia: el usuario con código y guía. */
 export type Ejecutor = 'agente' | 'sesion' | 'humano' | 'guia';
 export const EJECUTORES: readonly string[] = ['agente', 'sesion', 'humano', 'guia'];
@@ -11,6 +12,18 @@ export const EJECUTORES: readonly string[] = ['agente', 'sesion', 'humano', 'gui
 export interface Fragmento { archivo: string; descripcion: string; codigo: string }
 /** Un archivo que cambió durante un paso. visible: hay copias para comparar. */
 export interface Cambio { archivo: string; tipo: 'nuevo' | 'modificado' | 'borrado'; anunciado: boolean; visible: boolean }
+/** Lo que dio el comando que comprueba el paso. Lo ejecuta la extensión, no el agente. */
+export interface Prueba {
+  comando: string;
+  estado: 'bien' | 'mal' | 'tiempo' | 'parada' | 'error';
+  codigo?: number;
+  segundos: number;
+  /** El final de lo que escribió. */
+  salida: string;
+  cuando: number;
+}
+/** Algo que el usuario mira por sí mismo. */
+export interface Punto { texto: string; bien?: boolean }
 export interface Guia { texto: string; fragmentos: Fragmento[] }
 export interface Paso {
   id: string;
@@ -21,11 +34,16 @@ export interface Paso {
   /** Por qué espera a cada paso de depende_de. Los planes anteriores a la 0.4 no lo tienen, ni comprobacion. */
   motivos?: Record<string, string>;
   comprobacion?: string;
+  /** Comando que lo comprueba: bien si termina con código 0. El usuario lo ve y puede cambiarlo antes de aceptar. */
+  comando?: string;
+  manual?: Punto[];
+  prueba?: Prueba;
+  commit?: { hash: string; rama: string };
   estado: Estado;
   revision: number;
   esperando: boolean;
   ejecutor?: Ejecutor;
-  /** Sesión de Copilot que lo está desarrollando. */
+  /** Sesión del agente que lo está desarrollando. */
   sesion?: string;
   comentario?: string;
   resumen?: string;
@@ -48,18 +66,18 @@ export interface Paso {
   deshecho?: boolean;
   /** Quién conviene que lo haga, según las reglas del proyecto. Decide el usuario. */
   sugerido?: Ejecutor;
-  /** Copilot ya sabe que el usuario pidió cambios o una guía. */
+  /** El agente ya sabe que el usuario pidió cambios o una guía. */
   recogido?: boolean;
   /** Lo añadió el usuario desde el diagrama. */
   anadido?: boolean;
-  /** El usuario dejó en blanco la comprobación o los archivos: los completa Copilot. */
+  /** El usuario dejó en blanco la comprobación o los archivos: los completal agente. */
   porCompletar?: boolean;
   denegado?: { archivos: string[]; comentario: string };
   guia?: Guia;
 }
 export interface Plan {
   id: string; titulo: string; contexto?: string; autor?: string; pasos: Paso[];
-  /** El usuario cambió el plan en el diagrama. ediciones: lo que Copilot aún no sabe. */
+  /** El usuario cambió el plan en el diagrama. ediciones: lo que el agente aún no sabe. */
   editado?: boolean;
   ediciones?: string[];
   /** Ids que ya no existen y no se pueden volver a usar. */
@@ -67,22 +85,19 @@ export interface Plan {
 }
 
 export type Orden = { plan: string; id: string; revision: number } & (
-  | { accion: 'aceptar'; ejecutor: Ejecutor; indicaciones?: string; revisar?: boolean }
-  | { accion: 'aprobar' }
+  | { accion: 'aceptar'; ejecutor: Ejecutor; indicaciones?: string; revisar?: boolean; /** Vacío: sin comando. */ comando?: string; manual?: string[] }
+  | { accion: 'aprobar'; /** Puntos de "manual" que el usuario ha visto bien. */ marcados?: number[] }
+  | { accion: 'comprobar'; comando: string }
   | { accion: 'corregir'; comentario: string }
   | { accion: 'permitir' }
   | { accion: 'denegar'; comentario: string }
   | { accion: 'cambios'; comentario: string }
   | { accion: 'omitir' }
   | { accion: 'reasignar' }
-  | { accion: 'terminar'; comentario: string }
+  | { accion: 'terminar'; comentario: string; marcados?: number[] }
 );
 
-export const CARPETA = '.stepnod-copilot';
-/** Archivo de hooks propio. */
-export const HOOKS = '.github/hooks/stepnod-copilot.json';
-/** Con estos archivos se podría apagar el control. */
-export const CONTROL = [HOOKS, '.github/copilot/settings.json', '.github/copilot/settings.local.json'];
+export const CARPETA = AGENTE.carpeta;
 const ruta = (raiz: string, f: string) => path.join(raiz, CARPETA, f);
 
 function dormir(ms: number) {
@@ -96,7 +111,7 @@ export function conCerrojo<T>(raiz: string, f: () => T): T {
   for (;;) {
     try { fs.mkdirSync(c); break; } catch (e) {
       const codigo = (e as NodeJS.ErrnoException).code;
-      if (codigo === 'ENOENT') throw new Error('Stepnod no está activado en este proyecto.');
+      if (codigo === 'ENOENT') throw new Error(`${AGENTE.marca} no está activado en este proyecto.`);
       // En Windows, EPERM aparece un instante mientras otro proceso la borra.
       if (codigo !== 'EEXIST' && codigo !== 'EPERM') throw e;
       if (Date.now() > limite) throw new Error('El plan está ocupado. Vuelve a intentarlo.');
@@ -137,8 +152,8 @@ export function guardarPlan(raiz: string, plan: Plan) {
   }
 }
 
-/** Reglas que el usuario escribe para sus planes. Fuera de .stepnod-copilot, para poder compartirlas con Git. */
-export const REGLAS = '.stepnod-reglas.md';
+/** Reglas que el usuario escribe para sus planes. Fuera de CARPETA, para poder compartirlas con Git. */
+export const REGLAS = AGENTE.reglas;
 const MAXIMO_REGLAS = 8000;
 export function leerReglas(raiz: string): string {
   let t: string;
@@ -154,7 +169,7 @@ export const rutaPausa = (raiz: string) => ruta(raiz, 'pausa');
 export const enPausa = (raiz: string) => fs.existsSync(rutaPausa(raiz));
 
 export const terminado = (p: Paso) => p.estado === 'hecho' || p.estado === 'omitido';
-export const enMarcha = (p: Paso) => p.estado === 'aceptado' || p.estado === 'preparando_guia' || p.estado === 'en_desarrollo' || p.estado === 'revision';
+export const enMarcha = (p: Paso) => p.estado === 'aceptado' || p.estado === 'preparando_guia' || p.estado === 'en_desarrollo' || p.estado === 'comprobando' || p.estado === 'revision';
 export const esDeHumano = (p: Paso) => p.ejecutor === 'humano' || p.ejecutor === 'guia';
 
 export function bloqueos(plan: Plan, paso: Paso): string[] {
@@ -203,9 +218,36 @@ export function pasoDeSesion(plan: Plan | undefined, sesion: string | undefined)
   return plan?.pasos.find(p => p.estado === 'en_desarrollo' && !esDeHumano(p) && (!p.sesion || p.sesion === sesion));
 }
 
-/** El paso de esta sesión que espera la revisión del usuario. */
+/** El paso que esta sesión ha entregado y sigue comprobándose o esperando la revisión del usuario. */
 export const enRevision = (plan: Plan, sesion: string | undefined) =>
-  plan.pasos.find(p => p.estado === 'revision' && p.sesion === sesion);
+  plan.pasos.find(p => (p.estado === 'comprobando' || p.estado === 'revision') && p.sesion === sesion);
+
+export const limpiarComando = (x: unknown) => typeof x === 'string' ? x.replace(/\s*[\r\n]+\s*/g, ' ').trim() : '';
+export const limpiarPuntos = (x: unknown): Punto[] => Array.isArray(x) ? x.map(t => String(t).trim()).filter(Boolean).map(texto => ({ texto })) : [];
+
+/** El trabajo del paso está entregado: lo siguiente es comprobarlo, revisarlo o darlo por hecho. */
+export function alEntregar(p: Paso) {
+  delete p.prueba;
+  p.estado = p.comando ? 'comprobando' : p.revisar ? 'revision' : 'hecho';
+}
+
+/** Guarda lo que dio la comprobación. Si falla, decide el usuario aunque no quisiera revisar el paso. */
+export function anotarPrueba(raiz: string, planId: string, id: string, revision: number, prueba: Prueba): boolean {
+  return conCerrojo(raiz, () => {
+    const plan = leerPlan(raiz), p = plan?.pasos.find(x => x.id === id);
+    if (!plan || !p || plan.id !== planId || p.revision !== revision || p.estado !== 'comprobando' || p.comando !== prueba.comando) return false;
+    p.prueba = prueba;
+    p.estado = prueba.estado === 'bien' && !p.revisar ? 'hecho' : 'revision';
+    guardarPlan(raiz, plan);
+    return true;
+  });
+}
+
+/** La comprobación en una frase. */
+export function contarPrueba({ comando, estado, codigo, segundos, salida }: Prueba): string {
+  const que = { bien: 'terminó bien', mal: `falló con el código ${codigo}`, tiempo: `se cortó a los ${Math.round(segundos / 60)} minutos sin terminar`, parada: 'la paró el usuario', error: `no se pudo ejecutar: ${salida}` }[estado];
+  return `La comprobación "${comando}" ${que}.`;
+}
 
 // La sesión que lleva el plan deja aquí una señal mientras espera o trabaja, y la pone a cero al
 // terminar de responder. Si es antigua, nadie recogerá lo que decida el usuario.
@@ -228,7 +270,7 @@ export function latir(raiz: string, sesion: string | undefined, fin = false) {
 export function atendido(raiz: string, plan: Plan): boolean {
   const f = ruta(raiz, ACTIVIDAD);
   let ultima: number | undefined;
-  try { if (fs.readFileSync(f, 'utf8') === plan.autor) ultima = fs.statSync(f).mtimeMs; } catch { /* aún no ha dejado ninguna */ }
+  try { if (fs.readFileSync(f, 'utf8') === plan.autor) ultima = fs.statSync(f).mtimeMs; } catch { return plan.pasos.some(p => p.esperando); } // aún no ha dejado ninguna
   if (ultima === 0) return false;
   // Si está desarrollando un paso, volverá al terminarlo.
   if (plan.pasos.some(p => p.estado === 'en_desarrollo' && p.ejecutor === 'agente' && p.sesion === plan.autor && !p.porCorregir)) return true;
@@ -260,6 +302,9 @@ export function reiniciar(p: Paso) {
   delete p.denegado;
   delete p.deshecho;
   delete p.recogido;
+  delete p.prueba;
+  delete p.commit;
+  if (p.manual) p.manual = p.manual.map(({ texto }) => ({ texto }));
 }
 
 /** Aplica una orden del usuario. Devuelve false si ya no corresponde a lo que veía en pantalla. */
@@ -268,13 +313,19 @@ export function ordenar(raiz: string, o: Orden): boolean {
     const plan = leerPlan(raiz);
     const p = plan?.pasos.find(x => x.id === o.id);
     if (!plan || !p || plan.id !== o.plan || p.revision !== o.revision) return false;
+    const marcar = (cuales?: number[]) => p.manual?.forEach((m, i) => { m.bien = !!cuales?.includes(i); });
     const decidible = p.estado === 'pendiente' && !bloqueos(plan, p).length;
     switch (o.accion) {
       case 'aceptar':
         if (!decidible || !EJECUTORES.includes(o.ejecutor)) return false;
         p.ejecutor = o.ejecutor;
         if (o.indicaciones?.trim()) p.indicaciones = o.indicaciones.trim();
-        p.revisar = !!o.revisar && !esDeHumano(p);
+        if (o.comando !== undefined) p.comando = limpiarComando(o.comando);
+        if (o.manual !== undefined) p.manual = limpiarPuntos(o.manual);
+        if (!p.comando) delete p.comando;
+        if (!p.manual?.length) delete p.manual;
+        // Lo que hay que mirar a mano solo lo puede dar por bueno el usuario.
+        p.revisar = (!!o.revisar || !!p.manual) && !esDeHumano(p);
         p.estado = o.ejecutor === 'humano' ? 'en_desarrollo' : o.ejecutor === 'guia' ? 'preparando_guia' : 'aceptado';
         break;
       case 'cambios':
@@ -288,14 +339,25 @@ export function ordenar(raiz: string, o: Orden): boolean {
         break;
       case 'aprobar':
         if (p.estado !== 'revision') return false;
+        marcar(o.marcados);
         p.estado = 'hecho';
         break;
       case 'corregir':
-        if (p.estado !== 'revision' || !o.comentario.trim()) return false;
+        // Si la comprobación falló, el error ya dice qué hay que corregir.
+        if (p.estado !== 'revision' || (!o.comentario.trim() && (!p.prueba || p.prueba.estado === 'bien'))) return false;
         p.estado = 'en_desarrollo';
-        p.correcciones = o.comentario.trim();
+        if (esDeHumano(p)) break; // sigue el usuario
+        p.correcciones = o.comentario.trim() || 'La comprobación no ha salido bien. Corrige la causa.';
         p.porCorregir = true;
         break;
+      case 'comprobar': {
+        const comando = limpiarComando(o.comando);
+        if (p.estado !== 'revision' || !comando) return false;
+        p.comando = comando;
+        delete p.prueba;
+        p.estado = 'comprobando';
+        break;
+      }
       case 'permitir':
         if (p.estado !== 'en_desarrollo' || !p.peticion) return false;
         p.archivos = [...new Set([...p.archivos, ...p.peticion.archivos])];
@@ -312,8 +374,9 @@ export function ordenar(raiz: string, o: Orden): boolean {
         break;
       case 'terminar':
         if (p.estado !== 'en_desarrollo' || !esDeHumano(p)) return false;
-        p.estado = 'hecho';
+        marcar(o.marcados);
         p.resumen = o.comentario.trim() || 'Lo hizo el usuario.';
+        alEntregar(p);
         break;
       default: return false;
     }

@@ -1,8 +1,9 @@
 // Busca y descarga versiones nuevas publicadas en GitHub Releases. No envía ningún dato del usuario ni del proyecto.
 import { createHash } from 'node:crypto';
+import { AGENTE } from '#agente/agente';
 
 /** Repositorio donde se publican las versiones. Tiene que ser público: se consulta sin iniciar sesión. */
-export const REPO = 'MarianoPruebas/stepnod-copilot';
+export const REPO = AGENTE.repo;
 
 export interface Version { version: string; notas: string; url: string; sha256: string }
 

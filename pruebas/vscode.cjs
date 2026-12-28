@@ -7,8 +7,9 @@ exports.run = async () => {
   const res = process.env.PASOS_RESULTADO;
   try {
     const raiz = vscode.workspace.workspaceFolders[0].uri.fsPath;
-    const ext = vscode.extensions.getExtension('local.stepnod-copilot');
-    const api = await ext.activate();
+    const ext = vscode.extensions.all.find(e => e.extensionPath.toLowerCase() === process.env.PASOS_EXTENSION.toLowerCase());
+    const api = await ext.activate(), { agente: AGENTE } = api, COPILOT = AGENTE.nombre === 'Copilot', C = AGENTE.carpeta;
+    const orden = (id, ...x) => vscode.commands.executeCommand(`${AGENTE.prefijo}.${id}`, ...x);
     assert.equal(api.vista().activo, false);
     const leer = f => JSON.parse(fs.readFileSync(path.join(raiz, f), 'utf8'));
     const espera = ms => new Promise(r => setTimeout(r, ms));
@@ -16,28 +17,36 @@ exports.run = async () => {
     vscode.window.showInformationMessage = async (m, o, b) => b;
     vscode.window.showWarningMessage = async (m, o, b) => b;
     const deClaude = fs.readFileSync(path.join(raiz, '.claude/settings.local.json'), 'utf8');
-    { // Si el proyecto usa la versión para Claude, no se activa
-      const er = vscode.window.showErrorMessage, m = [], b = path.join(raiz, '.pasos/bin');
+    { // Si el proyecto usa la versión para el otro agente, no se activa
+      const er = vscode.window.showErrorMessage, m = [], otra = COPILOT ? '.pasos' : '.stepnod-copilot', b = path.join(raiz, otra, 'bin');
       fs.mkdirSync(b, { recursive: true }); fs.writeFileSync(path.join(b, 'hook.cjs'), '');
       vscode.window.showErrorMessage = async x => { m.push(x); };
-      await vscode.commands.executeCommand('stepnodCopilot.activar');
+      await orden('activar');
       vscode.window.showErrorMessage = er;
-      fs.rmSync(path.join(raiz, '.pasos'), { recursive: true });
-      assert.match(m[0], /versión|versiones/);
-      assert.equal(fs.existsSync(path.join(raiz, '.stepnod-copilot')), false);
+      fs.rmSync(path.join(raiz, otra), { recursive: true });
+      assert.match(m[0], /las dos versiones a la vez/);
+      assert.equal(fs.existsSync(path.join(raiz, C)), false);
     }
-    await vscode.commands.executeCommand('stepnodCopilot.activar');
-    await vscode.commands.executeCommand('stepnodCopilot.activar');
-    assert.equal(fs.readFileSync(path.join(raiz, '.claude/settings.local.json'), 'utf8'), deClaude, 'no toca la configuración de Claude');
-    assert.deepEqual(Object.keys(leer('.github/hooks/stepnod-copilot.json').hooks), ['SessionStart', 'Stop', 'PreToolUse']);
-    assert.deepEqual(Object.keys(leer('.mcp.json').mcpServers), ['otro', 'stepnod-copilot']);
+    await orden('activar');
+    await orden('activar');
+    if (COPILOT) {
+      assert.equal(fs.readFileSync(path.join(raiz, '.claude/settings.local.json'), 'utf8'), deClaude, 'no toca la configuración de Claude');
+      assert.deepEqual(Object.keys(leer('.github/hooks/stepnod-copilot.json').hooks), ['SessionStart', 'Stop', 'PreToolUse']);
+    } else {
+      const aj = leer('.claude/settings.local.json');
+      assert.equal(aj.hooks.PreToolUse.length, 2, 'conserva el hook ajeno y no duplica el nuestro');
+      assert.deepEqual(aj.permissions.allow, ['Bash(ls)', 'mcp__pasos']);
+    }
+    assert.deepEqual(Object.keys(leer('.mcp.json').mcpServers), ['otro', AGENTE.servidor]);
     assert.equal(api.panelAbierto(), true);
 
     const p = { id: 'a', titulo: 'A', descripcion: 'x', comprobacion: 'npm test pasa', archivos: [], depende_de: [], estado: 'pendiente', revision: 1, esperando: true };
-    fs.writeFileSync(path.join(raiz, '.stepnod-copilot/plan.json'), JSON.stringify({ id: 'P', titulo: 'T', pasos: [p, { ...p, id: 'b', depende_de: ['a'], esperando: false }] }));
+    fs.writeFileSync(path.join(raiz, C + '/plan.json'), JSON.stringify({ id: 'P', titulo: 'T', pasos: [p, { ...p, id: 'b', depende_de: ['a'], esperando: false }] }));
     await espera(900);
     const abiertas = [];
-    // El chat se abre de verdad; solo se apunta con qué encargo.
+    // En Copilot el chat se abre de verdad; solo se apunta con qué encargo. En Claude se intercepta la URL, o se copia el texto si no está instalado.
+    Object.defineProperty(vscode.env, 'openExternal', { value: async u => { abiertas.push({ query: u.query, isPartialQuery: true }); return true; }, configurable: true });
+    const encargo = async i => COPILOT || vscode.extensions.getExtension('anthropic.claude-code') ? abiertas[i].query : vscode.env.clipboard.readText();
     const ejecutar = vscode.commands.executeCommand, chats = [];
     Object.defineProperty(vscode.commands, 'executeCommand', { configurable: true, value: async (id, ...x) => {
       if (id === 'workbench.action.chat.open') abiertas.push(x[0]);
@@ -54,10 +63,10 @@ exports.run = async () => {
     await o('a', 'reasignar');
     await o('a', 'aceptar', { ejecutor: 'guia' });
     assert.equal(de('a').estado, 'preparando_guia');
-    const plan = leer('.stepnod-copilot/plan.json');
+    const plan = leer(C + '/plan.json');
     Object.assign(plan.pasos[0], { estado: 'en_desarrollo', guia: { texto: '1. Haz esto', fragmentos: [
       { archivo: 'nuevo/x.ts', descripcion: 'nuevo', codigo: 'const a = 1;\n' }, { archivo: '.mcp.json', descripcion: 'ya existe', codigo: 'x' }, { archivo: '../fuera.ts', descripcion: 'no', codigo: 'x' }] } });
-    fs.writeFileSync(path.join(raiz, '.stepnod-copilot/plan.json'), JSON.stringify(plan));
+    fs.writeFileSync(path.join(raiz, C + '/plan.json'), JSON.stringify(plan));
     assert.deepEqual(de('a').guia.fragmentos.map(f => [f.abrible, f.existe]), [[true, false], [true, true], [false, false]]);
     await api.abrirFragmento('a', 0);
     let doc = vscode.window.activeTextEditor.document;
@@ -68,24 +77,24 @@ exports.run = async () => {
     assert.match(vscode.window.activeTextEditor.document.getText(), /mcpServers/);
     await assert.rejects(api.abrirFragmento('a', 2), /fuera del proyecto/);
     plan.pasos[0].archivos = ['.mcp.json', 'no-existe.ts', '../fuera.ts', '.claude'];
-    fs.writeFileSync(path.join(raiz, '.stepnod-copilot/plan.json'), JSON.stringify(plan));
+    fs.writeFileSync(path.join(raiz, C + '/plan.json'), JSON.stringify(plan));
     assert.deepEqual(de('a').abribles, [true, false, false, false]);
     await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
     await api.abrirArchivoPaso('a', 0);
     assert.match(vscode.window.activeTextEditor.document.fileName, /\.mcp\.json$/);
     for (const i of [1, 2, 3, 9]) await assert.rejects(api.abrirArchivoPaso('a', i), /no existe/);
     await api.verGuia('a');
-    const guia = await vscode.workspace.openTextDocument(vscode.Uri.from({ scheme: 'stepnod-copilot-guia', path: '/p.md', query: JSON.stringify({ plan: 'P', paso: 'a' }) }));
+    const guia = await vscode.workspace.openTextDocument(vscode.Uri.from({ scheme: AGENTE.paquete + '-guia', path: '/p.md', query: JSON.stringify({ plan: 'P', paso: 'a' }) }));
     assert.match(guia.getText(), /1\. Haz esto[^]*npm test pasa[^]*```ts\nconst a = 1;/);
     {
       const errores = [], e0 = vscode.window.showErrorMessage;
       vscode.window.showErrorMessage = async m => { errores.push(m); };
       fs.writeFileSync(path.join(raiz, 'rev.ts'), 'const v = 1;\n');
       // El servidor real entrega el paso, para comprobar que las copias se ven desde la extensión.
-      const p1 = leer('.stepnod-copilot/plan.json'), copia = JSON.stringify(p1);
+      const p1 = leer(C + '/plan.json'), copia = JSON.stringify(p1);
       Object.assign(p1.pasos[0], { estado: 'aceptado', ejecutor: 'agente', revisar: true, archivos: ['rev.ts', 'nuevo2.ts'], guia: undefined });
-      fs.writeFileSync(path.join(raiz, '.stepnod-copilot/plan.json'), JSON.stringify(p1));
-      const srv = require('node:child_process').spawn('node', [path.join(raiz, '.stepnod-copilot/bin/servidor.cjs')], { stdio: ['pipe', 'pipe', 'inherit'] });
+      fs.writeFileSync(path.join(raiz, C + '/plan.json'), JSON.stringify(p1));
+      const srv = require('node:child_process').spawn('node', [path.join(raiz, C + '/bin/servidor.cjs')], { stdio: ['pipe', 'pipe', 'inherit'] });
       const pedir = (id, name, args) => srv.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: { ...args, _sesion: 'S' } } }) + '\n');
       pedir(1, 'solicitar_aprobacion', { id: 'a' });
       for (let i = 0; i < 40 && de('a').estado !== 'en_desarrollo'; i++) await espera(100);
@@ -157,20 +166,20 @@ exports.run = async () => {
       await assert.rejects(deshacer(), /sin guardar en rev\.ts/);
       await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
       await o('a', 'aprobar');
-      const p2 = leer('.stepnod-copilot/plan.json');
+      const p2 = leer(C + '/plan.json');
       p2.pasos[1].estado = 'hecho';
-      fs.writeFileSync(path.join(raiz, '.stepnod-copilot/plan.json'), JSON.stringify(p2));
+      fs.writeFileSync(path.join(raiz, C + '/plan.json'), JSON.stringify(p2));
       await assert.rejects(deshacer(), /se apoya en él: A/);
       elegido = 'Deshacer';
       p2.pasos[1].estado = 'pendiente';
       p2.pasos[1].esperando = true;
-      fs.writeFileSync(path.join(raiz, '.stepnod-copilot/plan.json'), JSON.stringify(p2));
+      fs.writeFileSync(path.join(raiz, C + '/plan.json'), JSON.stringify(p2));
       await deshacer();
       assert.deepEqual([de('a').estado, de('b').esperando, lee('nuevo2.ts')], ['pendiente', false, null]);
       vscode.window.showWarningMessage = aviso;
       srv.kill();
       vscode.window.showErrorMessage = e0;
-      fs.writeFileSync(path.join(raiz, '.stepnod-copilot/plan.json'), copia);
+      fs.writeFileSync(path.join(raiz, C + '/plan.json'), copia);
     }
     await o('a', 'terminar', { comentario: 'listo' });
     assert.equal(de('a').resumen, 'listo');
@@ -183,18 +192,18 @@ exports.run = async () => {
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
     await espera(2500);
     assert.equal(api.panelAbierto(), false);
-    await vscode.commands.executeCommand('workbench.view.extension.stepnodCopilot');
+    await vscode.commands.executeCommand('workbench.view.extension.' + AGENTE.prefijo);
     await espera(800);
     assert.equal(api.panelAbierto(), true);
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
     await espera(300);
     assert.equal(api.panelAbierto(), false);
-    await vscode.commands.executeCommand('stepnodCopilot.abrir', 'b');
+    await orden('abrir', 'b');
     assert.equal(api.panelAbierto(), true);
 
     // Historial: ver, retomar y borrar planes anteriores
     {
-      const cp = require('node:child_process').spawn('node', [path.join(raiz, '.stepnod-copilot/bin/servidor.cjs')], { stdio: ['pipe', 'pipe', 'inherit'] });
+      const cp = require('node:child_process').spawn('node', [path.join(raiz, C + '/bin/servidor.cjs')], { stdio: ['pipe', 'pipe', 'inherit'] });
       const pend = new Map();
       require('node:readline').createInterface({ input: cp.stdout }).on('line', l => { const m = JSON.parse(l); pend.get(m.id)?.(m.result.content[0].text); });
       let n = 0;
@@ -223,7 +232,7 @@ exports.run = async () => {
       assert.deepEqual(api.planes().map(x => x[1]), ['Viejo', 'T']);
 
       await espera(700); // el plan nuevo se abre solo
-      await vscode.commands.executeCommand('stepnodCopilot.verPlan', viejo);
+      await orden('verPlan', viejo);
       const v = api.paraPanel();
       assert.deepEqual([v.plan.titulo, v.archivado.terminado, v.archivado.hayActual, v.plan.pasos.some(p => p.decidible || p.deshacible)], ['Viejo', false, true, false]);
       assert.equal(api.vista().plan.titulo, 'Nuevo', 'el plan actual no cambia');
@@ -231,23 +240,24 @@ exports.run = async () => {
       await espera(400);
       const t = vscode.window.tabGroups.activeTabGroup.activeTab.input;
       assert.equal((await vscode.workspace.openTextDocument(t.modified)).getText(), 'uno');
-      await vscode.commands.executeCommand('stepnodCopilot.abrir');
+      await orden('abrir');
       assert.equal(api.paraPanel().archivado, undefined);
 
       // Con pasos delegados en marcha no se puede cambiar de plan
       const fallos = [], ee = vscode.window.showErrorMessage;
       vscode.window.showErrorMessage = async m => { fallos.push(m); };
       await decide('n1', 'aceptar', { ejecutor: 'humano' });
-      await vscode.commands.executeCommand('stepnodCopilot.retomarPlan', viejo);
+      await orden('retomarPlan', viejo);
       assert.match(fallos.pop(), /delegados en marcha: n1/);
       await decide('n1', 'reasignar');
       const antes = abiertas.length;
-      await vscode.commands.executeCommand('stepnodCopilot.retomarPlan', viejo);
+      await orden('retomarPlan', viejo);
       vscode.window.showErrorMessage = ee;
       assert.deepEqual(fallos, []);
       assert.deepEqual([api.vista().plan.id, de('h1').estado, de('h2').estado, de('h1').seApoyan], [viejo, 'hecho', 'revision', ['h2']]);
       assert.deepEqual(api.planes().map(x => x[1]), ['Nuevo', 'T']);
-      assert.deepEqual([/continuar_plan/.test(abiertas[antes].query), abiertas[antes].isPartialQuery], [true, true], 'escrito, sin enviar');
+      assert.match(await encargo(antes), /continuar_plan/);
+      if (COPILOT) assert.equal(abiertas[antes].isPartialQuery, true, 'escrito, sin enviar');
 
       // Otra conversación lo continúa, y recoge las correcciones del paso que quedó en revisión
       assert.match(await usar('H2', 'continuar_plan'), /ctx viejo[^]*h1 \(hecho\)[^]*hice h1[^]*h2 \(lo revisa el usuario\)[^]*esperar_avances/);
@@ -263,19 +273,19 @@ exports.run = async () => {
       assert.equal(fs.existsSync(path.join(raiz, 'h2.ts')), false, 'se puede deshacer en un plan retomado');
       vscode.window.showWarningMessage = w0;
 
-      const copias = () => fs.readdirSync(path.join(raiz, '.stepnod-copilot/copias')).length;
+      const copias = () => fs.readdirSync(path.join(raiz, C + '/copias')).length;
       const c0 = copias();
-      await vscode.commands.executeCommand('stepnodCopilot.borrarPlan', 'P');
+      await orden('borrarPlan', 'P');
       assert.deepEqual(api.planes().map(x => x[1]), ['Nuevo']);
       assert.ok(copias() <= c0);
       // Solo se conservan los 20 últimos, y un archivo dañado no molesta
       for (let i = 0; i < 23; i++) await usar('H2', 'presentar_plan', { titulo: 'v' + i, contexto: 'c', pasos: [def('x')] });
       assert.deepEqual([api.planes().length, api.planes()[0][1]], [20, 'v21']);
-      assert.equal(fs.existsSync(path.join(raiz, '.stepnod-copilot/copias')) ? copias() : 0, 0, 'sin plan no quedan copias');
+      assert.equal(fs.existsSync(path.join(raiz, C + '/copias')) ? copias() : 0, 0, 'sin plan no quedan copias');
       // Avisos: con el diagrama cerrado, una vez cada uno y según el ajuste
       const dichos = [], i0 = vscode.window.showInformationMessage;
       vscode.window.showInformationMessage = async m => { dichos.push(m); };
-      const cfg = v => vscode.workspace.getConfiguration('stepnodCopilot').update('avisos', v, vscode.ConfigurationTarget.Global);
+      const cfg = v => vscode.workspace.getConfiguration(AGENTE.prefijo).update('avisos', v, vscode.ConfigurationTarget.Global);
       const cerrar = async () => { await vscode.commands.executeCommand('workbench.action.closeAllEditors'); await espera(700); dichos.length = 0; };
       await usar('H2', 'presentar_plan', { titulo: 'Avisos', contexto: 'c', pasos: [def('x'), def('y'), def('z', ['x', 'y'])] });
       await espera(700);
@@ -286,7 +296,7 @@ exports.run = async () => {
       await hace('x');
       await usar('H2', 'completar_paso', { id: 'x', resumen: 'r', resultado: 'pasa' });
       await espera(1100);
-      assert.deepEqual(dichos, ['Copilot espera tu aprobación: x', 'Paso terminado: x']);
+      assert.deepEqual(dichos, [AGENTE.nombre + ' espera tu aprobación: x', 'Paso terminado: x']);
       dichos.length = 0;
       await cfg('importantes');
       await hace('y');
@@ -301,18 +311,18 @@ exports.run = async () => {
       await cfg(undefined);
       vscode.window.showInformationMessage = i0;
 
-      await vscode.commands.executeCommand('stepnodCopilot.exportar');
+      await orden('exportar');
       const ex = vscode.window.activeTextEditor.document;
       assert.ok(ex.isUntitled && ex.languageId === 'markdown');
-      assert.match(ex.getText(), /# Avisos[^]*3 de 3[^]*p0 --> p2[^]*Lo hizo Copilot/);
+      assert.match(ex.getText(), /# Avisos[^]*3 de 3[^]*p0 --> p2[^]*Lo hizo (Claude|Copilot)/);
       await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
-      await vscode.commands.executeCommand('stepnodCopilot.exportar', api.planes()[0][0]);
+      await orden('exportar', api.planes()[0][0]);
       assert.match(vscode.window.activeTextEditor.document.getText(), /^# v22/);
       await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
-      await vscode.commands.executeCommand('stepnodCopilot.reglas');
+      await orden('reglas');
       const rg = vscode.window.activeTextEditor.document;
-      assert.ok(rg.isUntitled && /base de datos/.test(rg.getText()) && /\.stepnod-reglas\.md$/.test(rg.fileName));
-      assert.equal(fs.existsSync(path.join(raiz, '.stepnod-reglas.md')), false);
+      assert.ok(rg.isUntitled && /base de datos/.test(rg.getText()) && rg.fileName.endsWith(AGENTE.reglas));
+      assert.equal(fs.existsSync(path.join(raiz, AGENTE.reglas)), false);
       await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
       // Editar el plan
       await usar('H2', 'presentar_plan', { titulo: 'Editable', contexto: 'c', pasos: [def('e1'), def('e2', ['e1'])] });
@@ -348,7 +358,7 @@ exports.run = async () => {
       await decide('e2', 'omitir');
       await api.recuperar('e1', de('e1').revision);
       assert.deepEqual([de('e1').estado, de('e1').depende_de], ['hecho', ['e2']]);
-      // Deshacer cuando Copilot ya terminó y volver a aceptar: nadie lo recoge, y hay que decirlo
+      // Deshacer cuando el agente ya terminó y volver a aceptar: nadie lo recoge, y hay que decirlo
       await usar('H2', 'esperar_avances');
       await usar('H2', 'presentar_plan', { titulo: 'Parado', contexto: 'c', pasos: [def('s1')] });
       await decide('s1', 'aceptar', { ejecutor: 'agente' });
@@ -361,18 +371,81 @@ exports.run = async () => {
       await espera(700);
       const vistos = [], ii = vscode.window.showInformationMessage, n0 = abiertas.length;
       await vscode.commands.executeCommand('workbench.action.closeAllEditors');
-      vscode.window.showInformationMessage = async (m, ...b) => { vistos.push([m, b[0]]); return b[0] === 'Abrir Copilot' ? b[0] : undefined; };
+      vscode.window.showInformationMessage = async (m, ...b) => { vistos.push([m, b[0]]); return b[0] === 'Abrir ' + AGENTE.nombre ? b[0] : undefined; };
       await decide('s1', 'aceptar', { ejecutor: 'agente' });
-      assert.equal(de('s1').sinCopilot, false, 'un instante de margen');
+      assert.equal(de('s1').sinAtender, false, 'un instante de margen');
       await espera(3300);
-      assert.deepEqual([de('s1').sinCopilot, api.lista()[0][1]], [true, 'Falta que Copilot continúe']);
-      assert.equal(vistos.filter(x => /ya no está atendiendo/.test(x[0]) && x[1] === 'Abrir Copilot').length, 1);
-      assert.match(abiertas[n0].query, /continuar_plan/);
+      assert.deepEqual([de('s1').sinAtender, api.lista()[0][1]], [true, `Falta que ${AGENTE.nombre} continúe`]);
+      assert.equal(vistos.filter(x => /ya no está atendiendo/.test(x[0]) && x[1] === 'Abrir ' + AGENTE.nombre).length, 1);
+      assert.match(await encargo(n0), /continuar_plan/);
       vscode.window.showInformationMessage = ii;
       assert.match(await usar('H3', 'continuar_plan'), /disponibles: s1/);
       assert.match(await usar('H3', 'solicitar_aprobacion', { id: 's1' }), /^APROBADO/);
-      assert.deepEqual([de('s1').sinCopilot, api.lista()[0][1]], [false, 'En desarrollo']);
-      fs.writeFileSync(path.join(raiz, '.stepnod-copilot/historial/roto.json'), '{');
+      assert.deepEqual([de('s1').sinAtender, api.lista()[0][1]], [false, 'En desarrollo']);
+      // Comprobación: la ejecuta la extensión, solo si el usuario aprobó ese comando
+      fs.writeFileSync(path.join(raiz, 'bien.cjs'), "require('fs').appendFileSync('veces', 'x'); console.log('todo bien')");
+      fs.writeFileSync(path.join(raiz, 'mal.cjs'), "console.log('esto falla'); process.exit(4)");
+      fs.writeFileSync(path.join(raiz, 'lento.cjs'), 'setInterval(() => {}, 1000)');
+      const git = (...x) => require('node:child_process').execFileSync('git', x, { cwd: raiz, stdio: 'pipe' }).toString();
+      git('init', '-q', '-b', 'principal'); git('config', 'user.name', 'p'); git('config', 'user.email', 'p@p'); git('config', 'commit.gpgsign', 'false');
+      git('add', 'bien.cjs'); git('commit', '-qm', 'inicio');
+      await usar('H3', 'presentar_plan', { titulo: 'Comprobar', contexto: 'c', pasos: [{ ...def('c1'), comando: 'node bien.cjs' }, { ...def('c2'), comando: 'node mal.cjs' }, { ...def('c3'), comando: 'node bien.cjs' }, def('c4')] });
+      const veces = () => fs.existsSync(path.join(raiz, 'veces')) ? fs.readFileSync(path.join(raiz, 'veces'), 'utf8').length : 0;
+      const entregar = async (id, x) => {
+        await decide(id, 'aceptar', { ejecutor: 'agente', ...x });
+        await usar('H3', 'solicitar_aprobacion', { id });
+        fs.writeFileSync(path.join(raiz, id + '.ts'), id);
+        return { r: usar('H3', 'completar_paso', { id, resumen: 'r', resultado: 'pasa' }) };
+      };
+      // Sin haberlo visto en este equipo (así llegaría con un plan.json ajeno) no se ejecuta
+      let e = await entregar('c1');
+      await hasta(() => de('c1').estado === 'revision');
+      assert.match(de('c1').prueba.salida, /no has aprobado este comando/);
+      assert.equal(veces(), 0);
+      await decide('c1', 'comprobar', { comando: 'node bien.cjs' });
+      await hasta(() => de('c1').estado === 'hecho');
+      assert.deepEqual([veces(), de('c1').prueba.estado, de('c1').prueba.salida], [1, 'bien', 'todo bien']);
+      assert.match(await e.r, /terminó bien/);
+      // Falla: va a revisión sin haberla pedido, y el error llega al agente
+      e = await entregar('c2', { comando: 'node mal.cjs' });
+      await hasta(() => de('c2').estado === 'revision');
+      assert.deepEqual([de('c2').prueba.codigo, api.lista()[1][1]], [4, 'La comprobación no salió bien']);
+      await decide('c2', 'corregir', { comentario: '' });
+      assert.match(await e.r, /CORRECCIONES[^]*código 4[^]*esto falla/);
+      // Reasignar o parar corta el comando en marcha
+      await decide('c2', 'reasignar');
+      e = await entregar('c2', { comando: 'node lento.cjs' });
+      await hasta(() => de('c2').estado === 'comprobando');
+      await espera(1200);
+      api.pararPrueba();
+      await hasta(() => de('c2').estado === 'revision');
+      assert.equal(de('c2').prueba.estado, 'parada');
+      await decide('c2', 'aprobar');
+      await e.r;
+
+      // Commit: solo los archivos del paso, y cancelar no aprueba nada
+      const caja = vscode.window.showInputBox;
+      let propuesta;
+      vscode.window.showInputBox = async op => { propuesta = op; return undefined; };
+      git('add', 'mal.cjs');
+      e = await entregar('c3', { comando: '', manual: ['Verlo'], revisar: true });
+      await hasta(() => de('c3').estado === 'revision');
+      await hasta(() => de('c3').paraCommit);
+      await api.commitPaso('c3', de('c3').revision, [0]);
+      assert.deepEqual([propuesta.value, de('c3').estado], ['c3', 'revision']);
+      assert.match(propuesta.title + propuesta.prompt, /principal[^]*1 archivo: c3\.ts[^]*No se sube nada/);
+      vscode.window.showInputBox = async () => 'Paso c3 hecho';
+      await api.commitPaso('c3', de('c3').revision, [0]);
+      assert.deepEqual([de('c3').estado, de('c3').manual[0].bien, de('c3').paraCommit], ['hecho', true, false]);
+      assert.equal(git('log', '-1', '--format=%h %s').trim(), de('c3').commit.hash + ' Paso c3 hecho');
+      assert.deepEqual([git('show', '--name-only', '--format=', 'HEAD').trim(), git('diff', '--cached', '--name-only').trim()], ['c3.ts', 'mal.cjs']);
+      await e.r;
+      // Un paso ya hecho también se puede guardar después; el commit de otro no cuenta como suyo
+      e = await entregar('c4', { comando: '' });
+      await e.r;
+      assert.deepEqual(de('c4').cambios.map(c => c.archivo), ['c4.ts']);
+      vscode.window.showInputBox = caja;
+      fs.writeFileSync(path.join(raiz, C + '/historial/roto.json'), '{');
       assert.equal(api.planes().length, 20);
       cp.kill();
     }
@@ -385,8 +458,8 @@ exports.run = async () => {
     vscode.window.showErrorMessage = async m => { errores.push(m); };
     let consultas = 0;
     globalThis.fetch = async u => String(u).startsWith('https://api.github.com/') ? (consultas++, Response.json({ tag_name: 'v9.9.9', html_url: 'https://github.com/x', assets: [
-      { name: 'stepnod-copilot.vsix', browser_download_url: 'https://github.com/MarianoPruebas/stepnod-copilot/releases/download/v9.9.9/stepnod-copilot.vsix', digest }] })) : new Response(vsix);
-    const instaladas = () => fs.readdirSync(process.env.PASOS_EXT).filter(f => f.startsWith('local.stepnod-copilot'));
+      { name: AGENTE.paquete + '.vsix', browser_download_url: `https://github.com/${AGENTE.repo}/releases/download/v9.9.9/${AGENTE.paquete}.vsix`, digest }] })) : new Response(vsix);
+    const instaladas = () => fs.readdirSync(process.env.PASOS_EXT).filter(f => f.startsWith('local.' + AGENTE.paquete));
     let respuesta = 'Omitir esta versión';
     vscode.window.showInformationMessage = async m => { mensajes.push(m); return /versión nueva/.test(m) ? respuesta : undefined; };
     api.buscarSiToca();
@@ -395,19 +468,20 @@ exports.run = async () => {
     await espera(300);
     assert.deepEqual([consultas, mensajes.length, instaladas().length], [1, 1, 0]);
     respuesta = 'Actualizar';
-    await vscode.commands.executeCommand('stepnodCopilot.actualizar');
+    await orden('actualizar');
     assert.deepEqual(errores, []);
     assert.match(mensajes.at(-1), /9\.9\.9 instalado/);
     assert.equal(instaladas().length, 1);
     globalThis.fetch = fetchReal;
     vscode.window.showInformationMessage = async (m, o, b) => b;
 
-    await vscode.commands.executeCommand('stepnodCopilot.pausa');
+    await orden('pausa');
     assert.equal(api.vista().pausa, true);
-    await vscode.commands.executeCommand('stepnodCopilot.desactivar');
+    await orden('desactivar');
     assert.equal(fs.existsSync(path.join(raiz, '.github')), false, 'no deja carpetas vacías');
+    assert.deepEqual([leer('.claude/settings.local.json').hooks.PreToolUse.length, leer('.claude/settings.local.json').permissions.allow], [1, ['Bash(ls)']]);
     assert.deepEqual(Object.keys(leer('.mcp.json').mcpServers), ['otro']);
-    assert.equal(fs.existsSync(path.join(raiz, '.stepnod-copilot')), false);
+    assert.equal(fs.existsSync(path.join(raiz, C)), false);
     [vscode.window.showInformationMessage, vscode.window.showWarningMessage] = original;
     fs.writeFileSync(res, 'OK');
   } catch (e) { fs.writeFileSync(res, String(e.stack)); throw e; }

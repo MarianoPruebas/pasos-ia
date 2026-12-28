@@ -1,11 +1,12 @@
 // El plan como documento Markdown, para una pull request o para enseñárselo a alguien.
-import { Ejecutor, Estado, Paso, Plan, terminado } from './nucleo';
+import { AGENTE } from '#agente/agente';
+import { Ejecutor, Estado, Paso, Plan, contarPrueba, terminado } from './nucleo';
 
 const QUIEN: Record<Ejecutor, string> = {
-  agente: 'Copilot', sesion: 'Copilot, en otra sesión', humano: 'el desarrollador', guia: 'el desarrollador, con una guía de Copilot',
+  agente: AGENTE.nombre, sesion: `${AGENTE.nombre}, en otra sesión`, humano: 'el desarrollador', guia: `el desarrollador, con una guía de ${AGENTE.nombre}`,
 };
 const ESTADO: Record<Estado, string> = {
-  hecho: 'Hecho', omitido: 'Omitido', revision: 'En revisión', en_desarrollo: 'En desarrollo', aceptado: 'En desarrollo',
+  hecho: 'Hecho', omitido: 'Omitido', revision: 'En revisión', comprobando: 'Comprobándose', en_desarrollo: 'En desarrollo', aceptado: 'En desarrollo',
   preparando_guia: 'En desarrollo', pendiente: 'Pendiente', cambios: 'Pendiente',
 };
 const linea = (s: string) => s.replace(/\s+/g, ' ').trim();
@@ -30,8 +31,12 @@ export function exportar(plan: Plan): string {
     partes.push(`## ${i + 1}. ${titulo(p.titulo)}`, `**${ESTADO[p.estado]}**${p.ejecutor && p.estado !== 'omitido' ? `. Lo ${p.estado === 'hecho' ? 'hizo' : 'hace'} ${QUIEN[p.ejecutor]}.` : ''}`, p.descripcion);
     const entregado = p.estado === 'hecho' || p.estado === 'revision';
     if (entregado && p.resumen) partes.push(`**Resultado:** ${p.resumen}`);
-    if (entregado && p.resultado) partes.push(`**Comprobación, según Copilot:** ${p.resultado}`);
+    if (entregado && p.resultado) partes.push(`**Comprobación, según ${AGENTE.nombre}:** ${p.resultado}`);
     else if (p.comprobacion) partes.push(`**Cómo se comprueba:** ${p.comprobacion}`);
+    if (entregado && p.prueba) partes.push(`**Comprobación automática:** ${linea(contarPrueba(p.prueba))}`);
+    else if (p.comando) partes.push(`**Comando de comprobación:** ${codigo(p.comando)}`);
+    if (p.manual) partes.push(`**Comprobación manual:**\n\n${p.manual.map(m => `- [${entregado && m.bien ? 'x' : ' '}] ${linea(m.texto)}`).join('\n')}`);
+    if (p.commit) partes.push(`**Commit:** ${codigo(p.commit.hash)}`);
     if (entregado && p.cambios?.length) partes.push(`**Archivos cambiados:**\n\n${p.cambios.map(c => `- ${codigo(c.archivo)} (${c.tipo})`).join('\n')}`);
     else if (p.archivos.length) partes.push(`**Archivos previstos:** ${p.archivos.map(codigo).join(', ')}`);
   });

@@ -60,16 +60,18 @@ button:focus-visible, textarea:focus-visible { outline: 2px solid var(--vscode-f
 .prueba { font-size: .9em; color: var(--vscode-descriptionForeground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .caja.elegida { box-shadow: 0 0 0 2px var(--vscode-focusBorder); }
 .hecho { --c: var(--vscode-charts-green); }
-.en_desarrollo, .aceptado, .preparando_guia, .cambios { --c: var(--vscode-charts-blue); }
-.espera, .permiso, .revision, .tuyo, .sin_abrir, .sin_copilot, .listo { --c: var(--vscode-charts-yellow); }
-.caja.espera, .caja.permiso, .caja.revision, .caja.tuyo, .caja.sin_abrir, .caja.sin_copilot { border-color: var(--c); background: color-mix(in srgb, var(--c) 16%, var(--vscode-editorWidget-background)); }
+.en_desarrollo, .comprobando, .aceptado, .preparando_guia, .cambios { --c: var(--vscode-charts-blue); }
+.espera, .permiso, .revision, .tuyo, .sin_abrir, .sin_atender, .listo { --c: var(--vscode-charts-yellow); }
+.fallo, .prueba-mal { --c: var(--vscode-charts-red); }
+.prueba-bien { --c: var(--vscode-charts-green); }
+.caja.espera, .caja.permiso, .caja.revision, .caja.fallo, .caja.tuyo, .caja.sin_abrir, .caja.sin_atender { border-color: var(--c); background: color-mix(in srgb, var(--c) 16%, var(--vscode-editorWidget-background)); }
 .caja.hecho .titulo, .caja.omitido .titulo, .caja.bloqueado .titulo { font-weight: normal; }
 .caja.hecho, .caja.omitido { border-color: transparent transparent transparent var(--c); }
 .caja.bloqueado { border-style: dashed; }
 .caja.bloqueado .cuerpo, .caja.omitido .cuerpo { color: var(--vscode-descriptionForeground); }
 .caja.omitido .titulo { text-decoration: line-through; }
 @media (prefers-reduced-motion: no-preference) {
-  .en_desarrollo > .cuerpo .marca, .preparando_guia > .cuerpo .marca { animation: girar 2.4s linear infinite; }
+  :is(.en_desarrollo, .comprobando) > .cuerpo .marca, .preparando_guia > .cuerpo .marca { animation: girar 2.4s linear infinite; }
   .caja.desbloqueada { animation: abrir .9s ease-out; }
 }
 @keyframes girar { to { transform: rotate(360deg); } }
@@ -103,7 +105,7 @@ textarea { width: 100%; margin-top: 4px; padding: 6px 8px; resize: vertical; fon
 fieldset { margin: 0; padding: 0; border: 0; }
 legend { padding: 0; font-weight: 600; margin-bottom: 4px; }
 .quienes { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0 10px; }
-.pie .opcion { display: flex; gap: 6px; align-items: center; padding: 3px 0; cursor: pointer; }
+:is(.pie, .puntos) .opcion { display: flex; gap: 6px; align-items: center; padding: 3px 0; cursor: pointer; }
 [hidden] { display: none !important; }
 #indicaciones { margin-top: 10px; }
 #revisar { margin: 0; }
@@ -124,3 +126,9 @@ pre code { overflow-wrap: normal; }
 .parte { margin-top: 16px; padding: 10px 12px 12px; border: 1px solid var(--vscode-panel-border); border-radius: 4px; }
 .parte legend { margin: 0; padding: 0 6px; }
 .pie > .choque { margin: 0 0 8px; }
+.como { margin-top: 10px; }
+.como textarea { margin-top: 6px; }
+.como input { margin-top: 6px; }
+#comando, #comando-otra { font-family: var(--vscode-editor-font-family, monospace); }
+summary { cursor: pointer; color: var(--vscode-descriptionForeground); }
+details { margin: 6px 0; }

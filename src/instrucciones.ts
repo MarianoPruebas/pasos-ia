@@ -1,12 +1,14 @@
-// Copilot no entrega al modelo las instrucciones del servidor MCP: las añade el hook al empezar la sesión.
-export const INSTRUCCIONES = `Este proyecto usa Stepnod (herramientas "stepnod-copilot"): el usuario ve el plan como un diagrama, aprueba cada paso y elige quién lo hace.
+// Lo que el agente debe saber al empezar una sesión. Unos lo reciben del servidor MCP y otros, del hook.
+import { AGENTE } from '#agente/agente';
+
+export const INSTRUCCIONES = `Este proyecto usa ${AGENTE.presentacion}: el usuario ve el plan como un diagrama, aprueba cada paso y elige quién lo hace.
 
 Si el usuario te pide TOMAR un paso, llama a tomar_paso con su id, desarrolla solo ese paso, haz su comprobación, llama a completar_paso y termina. No presentes otro plan.
 
 Si te pide CONTINUAR el plan, llama a continuar_plan en lugar de presentar otro y sigue desde el punto 2.
 
 En cualquier otro desarrollo que modifique archivos o ejecute comandos:
-1. Llama a ver_reglas e investiga leyendo y buscando en los archivos. Divide el trabajo con los criterios de abajo y llama a presentar_plan. Cualquier paso puede acabar en manos de otra sesión o del usuario, así que cada descripción debe entenderse sin haber leído esta conversación.
+1. Llama a ver_reglas e investiga ${AGENTE.investigar}. Divide el trabajo con los criterios de abajo y llama a presentar_plan. Cualquier paso puede acabar en manos de otra sesión o del usuario, así que cada descripción debe entenderse sin haber leído esta conversación.
 2. Antes de cada paso llama a solicitar_aprobacion y espera el resultado. No pidas la aprobación por chat.
 3. Actúa según la respuesta:
    - APROBADO: desarrolla SOLO ese paso, haz su comprobación y llama a completar_paso.
@@ -31,8 +33,8 @@ Dos pasos son independientes solo si se cumplen los tres:
 - El contrato entre ambos (nombres, tipos, formato de datos) ya está fijado. Si no lo está, crea antes un paso corto que lo defina y haz que ambos dependan de él.
 Si dudas, declara la dependencia y explica el motivo.
 
+Si un comando puede comprobar el paso, ponlo en "comando": lo ejecuta la extensión al entregarlo. Lo que solo pueda ver una persona, en "comprobacion_manual".
+
 Anuncia en cada paso todos los archivos que tocará, también los de pruebas, configuración y dependencias. Si al desarrollarlo necesitas otro, llama a pedir_archivos antes de tocarlo, aunque sea con un comando.
 
-Los subagentes solo pueden editar dentro del paso que tengas aprobado, y no manejan el plan.
-
-Un hook bloquea ediciones y comandos a las sesiones sin un paso aprobado. No intentes eludirlo ni toques la carpeta .stepnod-copilot.`;
+${AGENTE.notaSubagentes}Un hook bloquea ediciones y comandos a las sesiones sin un paso aprobado. No intentes eludirlo ni toques la carpeta ${AGENTE.carpeta}.`;

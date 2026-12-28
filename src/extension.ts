@@ -2,13 +2,18 @@ import * as vscode from 'vscode';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { execFile } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
-import { Orden, Paso, Plan, REGLAS, archivosComunes, atendido, sinRecoger, bloqueos, conCerrojo, dentro, enMarcha, enPausa, esDeHumano, guardarPlan, reiniciar, seApoyanEn, leerPlan, ordenar, rutaPausa, terminado } from './nucleo';
+import { createHash, randomBytes } from 'node:crypto';
+import { Orden, Paso, Plan, REGLAS, anotarPrueba, archivosComunes, limpiarComando, atendido, sinRecoger, bloqueos, conCerrojo, dentro, enMarcha, enPausa, esDeHumano, guardarPlan, reiniciar, seApoyanEn, leerPlan, ordenar, rutaPausa, terminado } from './nucleo';
 import { deshacerArchivos, leerCopia, prepararDeshacer, recuperarArchivos, sePuedeDeshacer, sePuedeRecuperar } from './copias';
 import { Archivado, borrarArchivado, leerArchivado, leerHistorial, retomar } from './historial';
+import { hacerCommit, hayGit, prepararCommit } from './commit';
+import { ejecutar } from './comprobar';
 import { exportar } from './exportar';
 import { Edicion, editar } from './edicion';
-import { actualizar, conectar, desconectar, estaActivo, usaVersionClaude } from './proyecto';
+import { AGENTE } from '#agente/agente';
+import { abrirConversacion } from '#agente/abrir';
+import { DETALLE_ACTIVAR, actualizar, conectar, desconectar, incompatible } from '#agente/conexion';
+import { estaActivo } from './archivos';
 import { Version, buscarVersion, descargar } from './version';
 
 const CADA_MS = 6 * 3600_000;
@@ -16,15 +21,16 @@ const CADA_MS = 6 * 3600_000;
 const esArchivo = (abs?: string) => !!abs && !!fs.statSync(abs, { throwIfNoEntry: false })?.isFile();
 
 /** Icono y texto de un paso en la vista lateral. Usa los mismos nombres que el diagrama (media/panel.js). */
-function resumir(p: Paso & { sinCopilot?: boolean }, bloqueado: boolean): [icono: string, texto: string, color?: string] {
-  if (p.sinCopilot) return ['debug-continue', 'Falta que Copilot continúe', 'charts.yellow'];
+function resumir(p: Paso & { sinAtender?: boolean }, bloqueado: boolean): [icono: string, texto: string, color?: string] {
+  if (p.sinAtender) return ['debug-continue', `Falta que ${AGENTE.nombre} continúe`, 'charts.yellow'];
   switch (p.estado) {
     case 'hecho': return ['check', 'Hecho', 'charts.green'];
     case 'omitido': return ['dash', 'Omitido'];
     case 'cambios': return ['edit', 'Cambios pedidos', 'charts.blue'];
-    case 'preparando_guia': return ['sync', 'Copilot prepara tu guía', 'charts.blue'];
+    case 'preparando_guia': return ['sync', `${AGENTE.nombre} prepara tu guía`, 'charts.blue'];
     case 'aceptado': return p.ejecutor === 'sesion' ? ['arrow-right', 'Falta iniciar la otra sesión', 'charts.yellow'] : ['check', 'Aceptado, en cola', 'charts.blue'];
-    case 'revision': return ['eye', 'Espera tu revisión', 'charts.yellow'];
+    case 'comprobando': return ['beaker', 'Comprobando', 'charts.blue'];
+    case 'revision': return p.prueba && p.prueba.estado !== 'bien' ? ['error', 'La comprobación no salió bien', 'charts.red'] : ['eye', 'Espera tu revisión', 'charts.yellow'];
     case 'en_desarrollo': if (p.peticion) return ['key', 'Pide tocar otros archivos', 'charts.yellow'];
       return esDeHumano(p) ? ['person', 'Te toca a ti', 'charts.yellow'] : ['sync', 'En desarrollo', 'charts.blue'];
   }
@@ -45,7 +51,7 @@ function guiaMarkdown(p: Paso): string {
   return partes.join('\n\n');
 }
 
-const PLANTILLA = `<!-- Reglas para los planes de Copilot en este proyecto. Escribe una por línea y guarda el archivo.
+const PLANTILLA = `<!-- Reglas para los planes de ${AGENTE.nombre} en este proyecto. Escribe una por línea y guarda el archivo.
 Lo que está dentro de este comentario no cuenta. Ejemplos:
 
 - Las pruebas van siempre en un paso aparte.
@@ -55,25 +61,25 @@ Lo que está dentro de este comentario no cuenta. Ejemplos:
 
 `;
 
-const CONTINUAR = 'Continúa el plan actual de Stepnod: llama a la herramienta continuar_plan de stepnod-copilot y sigue sus indicaciones.';
+const CONTINUAR = `Continúa el plan actual de ${AGENTE.marca}: llama a la herramienta ${AGENTE.herramienta('continuar_plan')} y sigue sus indicaciones.`;
 
-interface Aviso { clave: string; texto: string; paso?: string; /** Copilot está parado o te toca a ti. */ importante: boolean; /** Ofrece abrir Copilot. */ continuar?: boolean }
+interface Aviso { clave: string; texto: string; paso?: string; /** El agente está parado o te toca a ti. */ importante: boolean; /** Ofrece abrir el agente. */ continuar?: boolean }
 
 /** Todo lo que merece un aviso en el estado actual del plan. La clave cambia cuando el motivo es nuevo. */
-function avisosDe(plan: Plan & { pasos: (Paso & { decidible: boolean; deHumano: boolean; sinCopilot: boolean })[] }): Aviso[] {
+function avisosDe(plan: Plan & { pasos: (Paso & { decidible: boolean; deHumano: boolean; sinAtender: boolean })[] }): Aviso[] {
   const lista: Aviso[] = [];
   let parado: Paso | undefined;
   for (const p of plan.pasos) {
-    if (p.sinCopilot) parado ??= p;
+    if (p.sinAtender) parado ??= p;
     const poner = (motivo: string, texto: string, importante = true) => lista.push({ clave: `${p.id}/${p.revision}/${motivo}`, texto: `${texto}: ${p.titulo}`, paso: p.id, importante });
-    if (p.esperando && p.decidible) poner('aprobar', 'Copilot espera tu aprobación');
-    if (p.estado === 'en_desarrollo' && p.peticion) poner(`permiso/${p.peticion.archivos}`, `${p.ejecutor === 'sesion' ? 'Otra sesión de Copilot' : 'Copilot'} pide permiso para tocar otros archivos`);
-    if (p.estado === 'revision') poner(`revision/${p.ronda}`, 'Paso terminado, espera tu revisión');
+    if (p.esperando && p.decidible) poner('aprobar', `${AGENTE.nombre} espera tu aprobación`);
+    if (p.estado === 'en_desarrollo' && p.peticion) poner(`permiso/${p.peticion.archivos}`, `${p.ejecutor === 'sesion' ? `Otra sesión de ${AGENTE.nombre}` : AGENTE.nombre} pide permiso para tocar otros archivos`);
+    if (p.estado === 'revision') poner(`revision/${p.ronda}/${p.prueba?.cuando}`, p.prueba && p.prueba.estado !== 'bien' ? 'La comprobación no salió bien' : 'Paso terminado, espera tu revisión');
     if (p.estado === 'en_desarrollo' && p.guia) poner('guia', 'Tu guía está lista');
-    if (p.estado === 'hecho' && !p.deHumano && !p.revisar) poner('hecho', 'Paso terminado', false);
+    if (p.estado === 'hecho' && !p.revisar && (!p.deHumano || p.prueba)) poner('hecho', p.prueba?.estado === 'bien' ? 'Paso terminado y comprobado' : 'Paso terminado', false);
   }
-  // Con abrir Copilot una vez basta para todos.
-  if (parado) lista.push({ clave: `${parado.id}/${parado.revision}/parado/${parado.ronda}`, texto: `Copilot ya no está atendiendo el plan y falta que continúe: ${parado.titulo}`, paso: parado.id, importante: true, continuar: true });
+  // Con abrir el agente una vez basta para todos.
+  if (parado) lista.push({ clave: `${parado.id}/${parado.revision}/parado/${parado.ronda}`, texto: `${AGENTE.nombre} ya no está atendiendo el plan y falta que continúe: ${parado.titulo}`, paso: parado.id, importante: true, continuar: true });
   if (plan.pasos.every(terminado)) lista.push({ clave: `fin/${plan.pasos.map(p => p.revision)}`, texto: `Plan terminado: ${plan.titulo}`, importante: false });
   return lista;
 }
@@ -93,9 +99,12 @@ export function activate(ctx: vscode.ExtensionContext) {
   let respuesta: { n: number; error?: string } | undefined;
   /** Plan del historial que muestra el diagrama en lugar del actual. */
   let viendo: string | undefined;
+  /** La comprobación en marcha. Van de una en una, para que no se estorben. */
+  let probando: { clave: string; parar: () => void } | undefined;
+  let salida: vscode.OutputChannel | undefined;
 
   const barra = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 10);
-  barra.command = 'stepnodCopilot.abrir';
+  barra.command = `${AGENTE.prefijo}.abrir`;
   ctx.subscriptions.push(barra);
 
   /** Lo que necesita el panel: el plan y qué se puede decidir en cada paso. */
@@ -110,9 +119,9 @@ export function activate(ctx: vscode.ExtensionContext) {
     };
   }
 
-  /** Desde cuándo nadie recoge cada decisión. Lo normal es que Copilot tarde menos de un segundo. */
+  /** Desde cuándo nadie recoge cada decisión. Lo normal es que el agente tarde menos de un segundo. */
   const paradoDesde = new Map<string, number>();
-  function sinCopilot(r: string, plan: Plan): Set<string> {
+  function sinAtender(r: string, plan: Plan): Set<string> {
     const claves = new Map((plan.pasos.some(sinRecoger) && !atendido(r, plan) ? plan.pasos.filter(sinRecoger) : []).map(p => [`${plan.id}/${p.id}/${p.revision}/${p.ronda}/${p.estado}`, p.id]));
     for (const c of paradoDesde.keys()) if (!claves.has(c)) paradoDesde.delete(c);
     for (const c of claves.keys()) if (!paradoDesde.has(c)) paradoDesde.set(c, Date.now());
@@ -121,18 +130,20 @@ export function activate(ctx: vscode.ExtensionContext) {
 
   /** Un plan del historial se muestra igual, pero en él no se decide nada. */
   function mostrar(r: string, plan: Plan, archivado = false) {
-    const parados = archivado ? new Set<string>() : sinCopilot(r, plan);
+    const parados = archivado ? new Set<string>() : sinAtender(r, plan);
     return { ...plan, pasos: plan.pasos.map(p => {
         const faltan = bloqueos(plan, p);
         const decidible = !archivado && p.estado === 'pendiente' && !faltan.length;
         return {
-          ...p, sinCopilot: parados.has(p.id), faltan, decidible, editable: !archivado && p.estado === 'pendiente', deHumano: esDeHumano(p),
+          ...p, sinAtender: parados.has(p.id), faltan, decidible, editable: !archivado && p.estado === 'pendiente', deHumano: esDeHumano(p),
           abribles: p.archivos.map(a => esArchivo(dentro(r, a))),
           // Dos trabajos a la vez sobre el mismo archivo se pisarían.
           choca: decidible ? plan.pasos.filter(o => o !== p && enMarcha(o) && archivosComunes(r, p, o).length).map(o => o.titulo) : [],
           deshacible: !archivado && sePuedeDeshacer(r, plan, p), recuperable: !archivado && sePuedeRecuperar(r, plan, p), seApoyan: seApoyanEn(plan, p).map(o => o.titulo),
           peticion: p.peticion && { ...p.peticion, choca: plan.pasos.filter(o => o !== p && enMarcha(o)
             && archivosComunes(r, { ...p, archivos: p.peticion!.archivos }, o).length).map(o => o.titulo) },
+          // Lo guardado en Git se ve en el propio paso.
+          paraCommit: !archivado && (p.estado === 'revision' || p.estado === 'hecho') && !p.commit && !!p.cambios?.length && hayGit(r),
           guia: p.guia && { ...p.guia, fragmentos: p.guia.fragmentos.map(f => {
             const abs = dentro(r, f.archivo);
             return { ...f, abrible: !!abs, existe: !!abs && fs.existsSync(abs) };
@@ -142,7 +153,7 @@ export function activate(ctx: vscode.ExtensionContext) {
   }
 
   async function intentar(f: () => unknown) {
-    try { await f(); } catch (e) { void vscode.window.showErrorMessage(`Stepnod: ${e instanceof Error ? e.message : String(e)}`); }
+    try { await f(); } catch (e) { void vscode.window.showErrorMessage(`${AGENTE.marca}: ${e instanceof Error ? e.message : String(e)}`); }
   }
 
   /** Con "archivado", lo busca en ese plan del historial. */
@@ -154,33 +165,94 @@ export function activate(ctx: vscode.ExtensionContext) {
     return { r, plan, paso };
   }
 
+  const ajustes = () => vscode.workspace.getConfiguration(AGENTE.prefijo);
+
+  // Solo se ejecutan los comandos que el usuario ha visto y aceptado en este equipo. El plan es un archivo
+  // del proyecto: podría llegar con un repositorio ajeno, o haberlo cambiado otro programa.
+  const huellaComando = (r: string, comando: string) => createHash('sha256').update(JSON.stringify([r.toLowerCase(), comando])).digest('hex');
+  const aprobados = () => ctx.workspaceState.get<string[]>('comandos', []);
+  async function aprobarComando(r: string, comando?: string) {
+    const c = limpiarComando(comando);
+    if (c) await ctx.workspaceState.update('comandos', [...new Set([...aprobados(), huellaComando(r, c)])].slice(-300));
+  }
+
+  /** Ejecuta la comprobación del primer paso que la espere, y para la que ya no haga falta. */
+  function comprobarPasos(r: string, plan: Plan | undefined) {
+    const clave = (p: Paso) => `${r}/${plan!.id}/${p.id}/${p.revision}/${p.comando}`;
+    const esperan = plan?.pasos.filter(p => p.estado === 'comprobando') ?? [];
+    if (probando) {
+      if (!esperan.some(p => clave(p) === probando!.clave)) probando.parar(); // reasignado, o cambió el plan
+      return;
+    }
+    const p = esperan[0];
+    if (!plan || !p) return;
+    const comando = p.comando ?? '', planId = plan.id;
+    if (!comando || !aprobados().includes(huellaComando(r, comando))) {
+      anotarPrueba(r, planId, p.id, p.revision, { comando, estado: 'error', segundos: 0, cuando: Date.now(), salida: 'no has aprobado este comando en este equipo. Léelo y pulsa «Comprobar otra vez» si te parece bien' });
+      return;
+    }
+    salida ??= vscode.window.createOutputChannel(`${AGENTE.producto}: comprobaciones`);
+    const canal = salida, minutos = Math.max(1, ajustes().get<number>('minutosComprobacion', 10) || 10);
+    canal.appendLine(`\n> ${comando}   (${p.titulo})`);
+    const e = ejecutar(comando, r, minutos, t => canal.append(t));
+    probando = { clave: clave(p), parar: e.parar };
+    void e.fin.then(prueba => {
+      canal.appendLine(`\n[${prueba.estado === 'error' ? prueba.salida : prueba.codigo === undefined ? prueba.estado : `código ${prueba.codigo}`}, ${prueba.segundos} s]`);
+      return intentar(() => anotarPrueba(r, planId, p.id, p.revision, prueba));
+    }).finally(() => { probando = undefined; refrescar(true); });
+  }
+
+  /** Guarda los archivos del paso en Git, con el mensaje que confirme el usuario. Si estaba en revisión, lo da por bueno. */
+  async function commitPaso(id: string, revision: number, marcados?: number[]) {
+    const { r, plan, paso } = pasoActual(id);
+    if (paso.revision !== revision) return refrescar(true);
+    if ((paso.estado !== 'revision' && paso.estado !== 'hecho') || paso.commit) throw new Error('ese paso no se puede guardar en Git ahora.');
+    const c = await prepararCommit(r, plan, paso);
+    sinGuardar(r, c.archivos);
+    if (c.mezclados.length && await vscode.window.showWarningMessage('Este commit incluiría cambios que no son del paso', {
+      modal: true, detail: `Estos archivos ya tenían cambios sin confirmar al empezar, o cambiaron después de terminar, y se guardarían enteros:\n${enumerar(c.mezclados)}`,
+    }, 'Continuar') !== 'Continuar') return;
+    const mensaje = (await vscode.window.showInputBox({
+      title: `Commit en la rama ${c.rama}`, value: paso.titulo, ignoreFocusOut: true,
+      prompt: `Se ${c.archivos.length === 1 ? 'guardará 1 archivo' : `guardarán ${c.archivos.length} archivos`}: ${c.archivos.slice(0, 6).join(', ')}${c.archivos.length > 6 ? ` y ${c.archivos.length - 6} más` : ''}. No se sube nada.`,
+      validateInput: t => t.trim() ? undefined : 'Escribe un mensaje.',
+    }))?.trim();
+    if (!mensaje) return;
+    const hoy = pasoActual(id);
+    if (hoy.plan.id !== plan.id || hoy.paso.revision !== revision || hoy.paso.estado !== paso.estado || hoy.paso.ronda !== paso.ronda) throw new Error('el paso ha cambiado mientras escribías el mensaje. Vuelve a intentarlo.');
+    sinGuardar(r, c.archivos);
+    const hash = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Guardando el paso en Git' }, () => hacerCommit(r, mensaje, c.archivos));
+    conCerrojo(r, () => {
+      const p = leerPlan(r), x = p?.id === plan.id ? p.pasos.find(y => y.id === id && y.revision === revision) : undefined;
+      if (x) { x.commit = { hash, rama: c.rama }; guardarPlan(r, p!); }
+    });
+    if (paso.estado === 'revision') await mandar({ plan: plan.id, id, revision, accion: 'aprobar', marcados });
+    else refrescar(true);
+    vscode.window.setStatusBarMessage(`Commit ${hash} hecho en ${c.rama}`, 5000);
+  }
+
   async function mandar(o: Orden) {
     const r = raiz();
     if (!r) return;
+    // Aceptar el paso, o pedir que se compruebe otra vez, es aprobar el comando que se está viendo.
+    if (o.accion === 'aceptar' || o.accion === 'comprobar') await aprobarComando(r, o.comando);
     const aplicada = ordenar(r, { ...o, comentario: String((o as { comentario?: string }).comentario ?? '') } as Orden);
     refrescar(true);
     if (aplicada && o.accion === 'aceptar' && o.ejecutor === 'sesion') await abrirSesion(o.id);
   }
 
-  /** Abre un chat nuevo de Copilot con el encargo escrito. El usuario tiene que enviarlo. */
+  /** Abre una conversación nueva del agente con el encargo escrito. El usuario tiene que enviarlo. */
   function abrirSesion(id: string) {
     const { paso } = pasoActual(id);
-    return abrirCopilot(`Toma el paso ${paso.id} del plan de Stepnod: llama a la herramienta tomar_paso de stepnod-copilot con el id ${paso.id} y sigue sus indicaciones.`, `para que empiece "${paso.titulo}"`);
+    return abrirAgente(`Toma el paso ${paso.id} del plan de ${AGENTE.marca}: llama a la herramienta ${AGENTE.herramienta('tomar_paso')} con el id ${paso.id} y sigue sus indicaciones.`, `para que empiece "${paso.titulo}"`);
   }
-  async function abrirCopilot(encargo: string, para: string) {
-    let abierta = false;
-    try {
-      // La pestaña nueva recibe el foco, y el texto va al chat enfocado. La conversación anterior sigue abierta.
-      await vscode.commands.executeCommand('workbench.action.openChat');
-      await vscode.commands.executeCommand('workbench.action.chat.open', { query: encargo, isPartialQuery: true });
-      abierta = true;
-    } catch { /* se ofrece copiarlo */ }
-    if (abierta) {
-      void vscode.window.showInformationMessage(`Pulsa Enter en el chat nuevo de Copilot ${para}.`, 'Copiar el encargo')
+  async function abrirAgente(encargo: string, para: string) {
+    if (await abrirConversacion(encargo)) {
+      void vscode.window.showInformationMessage(`Pulsa Enter en ${AGENTE.elChat} ${para}.`, 'Copiar el encargo')
         .then(x => x && vscode.env.clipboard.writeText(encargo));
     } else {
       await vscode.env.clipboard.writeText(encargo);
-      void vscode.window.showWarningMessage('No se pudo abrir el chat de Copilot. El encargo está copiado: pégalo en una conversación nueva.');
+      void vscode.window.showWarningMessage(`No se pudo abrir ${AGENTE.programa}. El encargo está copiado: pégalo en una conversación nueva.`);
     }
   }
 
@@ -234,7 +306,7 @@ export function activate(ctx: vscode.ExtensionContext) {
       : 'No hay archivos que devolver. El paso quedará pendiente.'];
     if (d.tocados.length) partes.push(`Estos cambiaron después de terminar el paso, y también se perdería ese cambio:\n${enumerar(d.tocados)}`);
     if (d.sinCopia.length) partes.push(`De estos no hay copia y se quedarán como están:\n${enumerar(d.sinCopia)}`);
-    if (paso.estado === 'en_desarrollo') partes.push('Copilot dejará de trabajar en este paso.');
+    if (paso.estado === 'en_desarrollo') partes.push(`${AGENTE.nombre} dejará de trabajar en este paso.`);
     partes.push('No se deshacen los commits ni lo que hicieran los comandos fuera de estos archivos. Podrás recuperar los cambios hasta que el paso vuelva a empezar.');
     const conservar = 'Conservar los cambiados después';
     const x = await vscode.window.showWarningMessage(`¿Deshacer "${paso.titulo}"?`, { modal: true, detail: partes.join('\n\n') },
@@ -292,15 +364,15 @@ export function activate(ctx: vscode.ExtensionContext) {
     elegir = hecho.id;
     refrescar(true);
     if (!hecho.terminado) return;
-    const continuar = 'Abrir Copilot';
-    if (await vscode.window.showInformationMessage('El plan ya había terminado, así que puede que Copilot no vea el paso nuevo. Pídele "continúa el plan de Stepnod" en su conversación o abre otra.', continuar) === continuar) {
-      await abrirCopilot(CONTINUAR, 'para que continúe el plan');
+    const continuar = `Abrir ${AGENTE.nombre}`;
+    if (await vscode.window.showInformationMessage(`El plan ya había terminado, así que puede que ${AGENTE.nombre} no vea el paso nuevo. Pídele "continúa el plan de ${AGENTE.marca}" en su conversación o abre otra.`, continuar) === continuar) {
+      await abrirAgente(CONTINUAR, 'para que continúe el plan');
     }
   }
 
   // Una de las dos versiones de un archivo que cambió en un paso. "ronda" evita que VS Code reutilice la anterior.
   type Copia = { plan: string; paso: string; lado: 'antes' | 'despues'; archivo: string; ronda?: number };
-  ctx.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider('stepnod-copilot-copia', {
+  ctx.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider(`${AGENTE.paquete}-copia`, {
     provideTextDocumentContent: uri => {
       const c = JSON.parse(uri.query) as Copia, r = raiz();
       const f = r && leerCopia(r, c.plan, c.paso, c.lado, c.archivo);
@@ -312,7 +384,7 @@ export function activate(ctx: vscode.ExtensionContext) {
     const { plan, paso } = pasoActual(id, viendo);
     const c = paso.cambios?.[i];
     if (!c?.visible) throw new Error('de ese archivo no hay una versión anterior con la que comparar.');
-    const uri = (lado: Copia['lado']) => vscode.Uri.from({ scheme: 'stepnod-copilot-copia', path: '/' + c.archivo, query: JSON.stringify({ plan: plan.id, paso: paso.id, lado, archivo: c.archivo, ronda: paso.ronda } satisfies Copia) });
+    const uri = (lado: Copia['lado']) => vscode.Uri.from({ scheme: `${AGENTE.paquete}-copia`, path: '/' + c.archivo, query: JSON.stringify({ plan: plan.id, paso: paso.id, lado, archivo: c.archivo, ronda: paso.ronda } satisfies Copia) });
     return { c, paso, antes: uri('antes'), despues: uri('despues') };
   }
   async function verCambio(id: string, i: number) {
@@ -333,7 +405,7 @@ export function activate(ctx: vscode.ExtensionContext) {
   const guardarPrefs = (p: { compacta?: unknown; vertical?: unknown; ancho?: unknown; revisar?: unknown }) =>
     ctx.globalState.update('vista', { compacta: !!p.compacta, vertical: !!p.vertical, ancho: Number(p.ancho) || 380, revisar: p.revisar !== false });
 
-  ctx.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider('stepnod-copilot-guia', {
+  ctx.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider(`${AGENTE.paquete}-guia`, {
     provideTextDocumentContent: uri => {
       const { plan, paso: id } = JSON.parse(uri.query) as { plan: string; paso: string };
       const r = raiz(), p = r ? [leerPlan(r), leerArchivado(r, plan)?.plan].find(x => x?.id === plan)?.pasos.find(x => x.id === id) : undefined;
@@ -343,13 +415,13 @@ export function activate(ctx: vscode.ExtensionContext) {
   async function verGuia(id: string) {
     const { plan, paso } = pasoActual(id, viendo);
     await vscode.commands.executeCommand('markdown.showPreview',
-      vscode.Uri.from({ scheme: 'stepnod-copilot-guia', path: `/${plan.id}-${paso.revision}/Guía de ${paso.id}.md`, query: JSON.stringify({ plan: plan.id, paso: paso.id }) }));
+      vscode.Uri.from({ scheme: `${AGENTE.paquete}-guia`, path: `/${plan.id}-${paso.revision}/Guía de ${paso.id}.md`, query: JSON.stringify({ plan: plan.id, paso: paso.id }) }));
   }
 
   type PasoVisto = NonNullable<ReturnType<typeof vista>['plan']>['pasos'][number];
   const cambiaLista = new vscode.EventEmitter<void>();
   const pasosLista = () => { try { return vista().plan?.pasos ?? []; } catch { return []; } };
-  const lista = vscode.window.createTreeView<PasoVisto>('stepnodCopilot.lista', { treeDataProvider: {
+  const lista = vscode.window.createTreeView<PasoVisto>(`${AGENTE.prefijo}.lista`, { treeDataProvider: {
     onDidChangeTreeData: cambiaLista.event,
     getChildren: p => p ? [] : pasosLista(),
     getTreeItem: p => {
@@ -359,13 +431,13 @@ export function activate(ctx: vscode.ExtensionContext) {
       item.description = texto;
       item.tooltip = `${p.titulo}: ${texto}`;
       item.iconPath = new vscode.ThemeIcon(icono, color ? new vscode.ThemeColor(color) : undefined);
-      item.command = { command: 'stepnodCopilot.abrir', title: 'Ver en el diagrama', arguments: [p.id] };
+      item.command = { command: `${AGENTE.prefijo}.abrir`, title: 'Ver en el diagrama', arguments: [p.id] };
       return item;
     },
   } });
   const fecha = (iso: string) => new Date(iso).toLocaleDateString('es', { day: 'numeric', month: 'short', year: 'numeric' });
   const planesLista = () => { const r = raiz(); try { return r ? leerHistorial(r) : []; } catch { return []; } };
-  const historial = vscode.window.createTreeView<Archivado>('stepnodCopilot.historial', { treeDataProvider: {
+  const historial = vscode.window.createTreeView<Archivado>(`${AGENTE.prefijo}.historial`, { treeDataProvider: {
     onDidChangeTreeData: cambiaLista.event,
     getChildren: a => a ? [] : planesLista(),
     getTreeItem: ({ cuando, plan }) => {
@@ -376,7 +448,7 @@ export function activate(ctx: vscode.ExtensionContext) {
       item.tooltip = `${plan.titulo}: ${item.description}`;
       item.iconPath = new vscode.ThemeIcon(fin ? 'check' : 'history');
       item.contextValue = fin ? 'terminado' : 'incompleto';
-      item.command = { command: 'stepnodCopilot.verPlan', title: 'Ver este plan', arguments: [plan.id] };
+      item.command = { command: `${AGENTE.prefijo}.verPlan`, title: 'Ver este plan', arguments: [plan.id] };
       return item;
     },
   } });
@@ -396,7 +468,7 @@ export function activate(ctx: vscode.ExtensionContext) {
       return refrescar(true);
     }
     panelListo = false;
-    panel = vscode.window.createWebviewPanel('stepnodCopilot', 'Stepnod para Copilot',
+    panel = vscode.window.createWebviewPanel(AGENTE.prefijo, AGENTE.producto,
       { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },
       { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [vscode.Uri.joinPath(ctx.extensionUri, 'media')] });
     const w = panel.webview;
@@ -405,15 +477,18 @@ export function activate(ctx: vscode.ExtensionContext) {
     panel.onDidDispose(() => { panel = undefined; panelListo = false; });
     w.onDidReceiveMessage(m => {
       if (m.tipo === 'listo') { panelListo = true; refrescar(true); }
-      if (m.tipo === 'activar') void vscode.commands.executeCommand('stepnodCopilot.activar');
+      if (m.tipo === 'activar') void vscode.commands.executeCommand(`${AGENTE.prefijo}.activar`);
       if (m.tipo === 'orden') void intentar(() => mandar(m.orden));
       if (m.tipo === 'editar') void intentar(() => editarPlan(m.edicion, m.n));
-      if (m.tipo === 'continuar') void intentar(() => abrirCopilot(CONTINUAR, 'para que continúe el plan'));
+      if (m.tipo === 'continuar') void intentar(() => abrirAgente(CONTINUAR, 'para que continúe el plan'));
       if (m.tipo === 'abrirSesion') void intentar(() => abrirSesion(m.id));
       if (m.tipo === 'verGuia') void intentar(() => verGuia(m.id));
       if (m.tipo === 'copiar') void intentar(() => copiar(m.id, m.i));
       if (m.tipo === 'abrirArchivoPaso') void intentar(() => abrirArchivoPaso(m.id, m.i));
       if (m.tipo === 'deshacer') void intentar(() => deshacer(m.id, m.revision));
+      if (m.tipo === 'commit') void intentar(() => commitPaso(m.id, m.revision, m.marcados));
+      if (m.tipo === 'pararPrueba') probando?.parar();
+      if (m.tipo === 'verSalida') salida?.show(true);
       if (m.tipo === 'recuperar') void intentar(() => recuperar(m.id, m.revision));
       if (m.tipo === 'exportar') void intentar(() => exportarPlan(viendo));
       if (m.tipo === 'volver') abrir();
@@ -427,7 +502,7 @@ export function activate(ctx: vscode.ExtensionContext) {
     w.html = `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${w.cspSource}; script-src 'nonce-${nonce}'">
 <link rel="stylesheet" href="${uri('panel.css')}"></head>
-<body><div id="app"></div><script nonce="${nonce}" src="${uri('panel.js')}"></script></body></html>`;
+<body><div id="app" data-agente="${AGENTE.nombre}" data-programa="${AGENTE.programa}" data-marca="${AGENTE.marca}" data-chat="${AGENTE.elChat}" data-nuevo="${AGENTE.unChat}"></div><script nonce="${nonce}" src="${uri('panel.js')}"></script></body></html>`;
   }
 
   /** Lo que se manda al diagrama: el plan actual o el del historial que el usuario haya abierto. */
@@ -444,14 +519,14 @@ export function activate(ctx: vscode.ExtensionContext) {
     if (otro) avisados = { plan: plan.id, claves: new Set(lista.filter(a => !a.importante).map(a => a.clave)) };
     let nuevos = lista.filter(a => !avisados.claves.has(a.clave));
     for (const a of nuevos) avisados.claves.add(a.clave);
-    const cuales = vscode.workspace.getConfiguration('stepnodCopilot').get<string>('avisos', 'todos');
+    const cuales = ajustes().get<string>('avisos', 'todos');
     if (cuales === 'ninguno' || (panel?.visible && !viendo)) return; // ya lo está viendo
     if (cuales === 'importantes') nuevos = nuevos.filter(a => a.importante);
     // El final del plan ya dice que su último paso terminó.
     if (nuevos.some(a => !a.paso)) nuevos = nuevos.filter(a => a.importante || !a.paso);
     for (const a of nuevos) {
-      void vscode.window.showInformationMessage(a.texto, ...(a.continuar ? ['Abrir Copilot', 'Ver paso'] : a.paso ? ['Ver paso'] : ['Ver plan', 'Exportar'])).then(x => {
-        if (x === 'Abrir Copilot') void intentar(() => abrirCopilot(CONTINUAR, 'para que continúe el plan'));
+      void vscode.window.showInformationMessage(a.texto, ...(a.continuar ? [`Abrir ${AGENTE.nombre}`, 'Ver paso'] : a.paso ? ['Ver paso'] : ['Ver plan', 'Exportar'])).then(x => {
+        if (x === `Abrir ${AGENTE.nombre}`) void intentar(() => abrirAgente(CONTINUAR, 'para que continúe el plan'));
         else if (x === 'Exportar') void intentar(() => exportarPlan()); else if (x) abrir(a.paso);
       });
     }
@@ -460,33 +535,34 @@ export function activate(ctx: vscode.ExtensionContext) {
   function refrescar(forzar = false) {
     let v: ReturnType<typeof vista>;
     try { v = vista(); } catch (e) {
-      barra.text = '$(error) Stepnod';
+      barra.text = `$(error) ${AGENTE.marca}`;
       barra.tooltip = (e as Error).message;
       barra.show();
       return;
     }
+    if (v.plan) { const r = raiz(); if (r) try { comprobarPasos(r, v.plan); } catch { /* el plan estaba ocupado: se reintenta enseguida */ } } else probando?.parar();
     const json = JSON.stringify(v);
     if (json === anterior && !forzar) return;
     const inicial = anterior === '';
     anterior = json;
     if (panel && panelListo) {
-      void panel.webview.postMessage({ ...paraPanel(v), elegir, respuesta, prefs: ctx.globalState.get('vista') });
+      void panel.webview.postMessage({ ...paraPanel(v), elegir, respuesta, prefs: ctx.globalState.get('vista'), comando: ajustes().get<string>('comandoComprobacion', '').trim() });
       elegir = respuesta = undefined;
     }
     cambiaLista.fire();
     lista.description = v.plan ? `${v.plan.pasos.filter(terminado).length} de ${v.plan.pasos.length}` : undefined;
-    void vscode.commands.executeCommand('setContext', 'stepnodCopilot.activo', v.activo);
+    void vscode.commands.executeCommand('setContext', `${AGENTE.prefijo}.activo`, v.activo);
 
     if (!v.activo) { barra.hide(); return; }
     const pasos = v.plan?.pasos ?? [];
-    // Lo que tiene a Copilot parado hasta que el usuario responda.
+    // Lo que tiene al agente parado hasta que el usuario responda.
     const espera = pasos.find(p => p.esperando && p.decidible) ?? pasos.find(p => p.peticion) ?? pasos.find(p => p.estado === 'revision');
-    const parado = pasos.some(p => p.sinCopilot);
-    const que = !espera ? '' : espera.estado === 'revision' ? 'revisar resultado' : espera.peticion ? 'dar permiso' : 'aprobar paso';
+    const parado = pasos.some(p => p.sinAtender);
+    const que = !espera ? '' : espera.estado === 'revision' ? espera.prueba && espera.prueba.estado !== 'bien' ? 'comprobación fallida' : 'revisar resultado' : espera.peticion ? 'dar permiso' : 'aprobar paso';
     const tuyo = pasos.find(p => p.deHumano && p.estado === 'en_desarrollo');
     const hechos = pasos.filter(terminado).length;
-    barra.text = v.pausa ? '$(debug-pause) Stepnod en pausa'
-      : espera ? `$(bell-dot) Stepnod: ${que}` : parado ? '$(debug-continue) Stepnod: falta que Copilot continúe' : tuyo ? `$(person) Stepnod: te toca "${tuyo.titulo}"` : `$(type-hierarchy) Stepnod para Copilot ${hechos}/${pasos.length}`;
+    barra.text = v.pausa ? `$(debug-pause) ${AGENTE.marca} en pausa`
+      : espera ? `$(bell-dot) ${AGENTE.marca}: ${que}` : parado ? `$(debug-continue) ${AGENTE.marca}: falta que ${AGENTE.nombre} continúe` : tuyo ? `$(person) ${AGENTE.marca}: te toca "${tuyo.titulo}"` : `$(type-hierarchy) ${AGENTE.marca} ${hechos}/${pasos.length}`;
     barra.tooltip = v.plan?.titulo ?? 'Sin plan todavía';
     barra.backgroundColor = v.pausa || espera || parado ? new vscode.ThemeColor('statusBarItem.warningBackground') : undefined;
     barra.show();
@@ -519,16 +595,16 @@ export function activate(ctx: vscode.ExtensionContext) {
     const hoy = leerPlan(r), aMedias = hoy?.pasos.filter(enMarcha) ?? [];
     const detalle = [
       hoy ? `"${hoy.titulo}" pasará al historial.` : '',
-      aMedias.length ? `Copilot dejará de trabajar en: ${aMedias.map(p => p.titulo).join(', ')}.` : '',
+      aMedias.length ? `${AGENTE.nombre} dejará de trabajar en: ${aMedias.map(p => p.titulo).join(', ')}.` : '',
       'Los archivos del proyecto no cambian. Los pasos que quedaron a medias vuelven a estar pendientes.',
-      'Se abrirá una conversación de Copilot para continuarlo.',
+      `Se abrirá una conversación de ${AGENTE.nombre} para continuarlo.`,
     ].filter(Boolean).join('\n\n');
     if (await vscode.window.showWarningMessage(`¿Retomar "${a.plan.titulo}"?`, { modal: true, detail: detalle }, 'Retomar') !== 'Retomar') return;
     if (leerPlan(r)?.id !== hoy?.id) throw new Error('el plan actual ha cambiado mientras decidías. Vuelve a intentarlo.');
     const plan = retomar(r, id);
     planVisto = plan.id;
     abrir();
-    await abrirCopilot(CONTINUAR, `para que continúe "${plan.titulo}"`);
+    await abrirAgente(CONTINUAR, `para que continúe "${plan.titulo}"`);
   }
   async function borrarPlan(id: string) {
     const r = raiz(), a = r ? leerArchivado(r, id) : undefined;
@@ -548,50 +624,51 @@ export function activate(ctx: vscode.ExtensionContext) {
       refrescar(true);
     }));
 
-  comando('stepnodCopilot.abrir', (_, id) => abrir(id));
+  comando(`${AGENTE.prefijo}.abrir`, (_, id) => abrir(id));
   // Desde la lista llega el identificador; desde su menú, el plan entero.
   const deLista = (x: unknown) => typeof x === 'string' ? x : (x as Archivado).plan.id;
-  comando('stepnodCopilot.exportar', (_, x) => exportarPlan(x === undefined ? undefined : deLista(x)));
-  comando('stepnodCopilot.reglas', abrirReglas);
-  comando('stepnodCopilot.verPlan', (_, x) => abrir(undefined, deLista(x)));
-  comando('stepnodCopilot.retomarPlan', (_, x) => retomarPlan(deLista(x)));
-  comando('stepnodCopilot.borrarPlan', (_, x) => borrarPlan(deLista(x)));
-  comando('stepnodCopilot.activar', async r => {
+  comando(`${AGENTE.prefijo}.exportar`, (_, x) => exportarPlan(x === undefined ? undefined : deLista(x)));
+  comando(`${AGENTE.prefijo}.reglas`, abrirReglas);
+  comando(`${AGENTE.prefijo}.verPlan`, (_, x) => abrir(undefined, deLista(x)));
+  comando(`${AGENTE.prefijo}.retomarPlan`, (_, x) => retomarPlan(deLista(x)));
+  comando(`${AGENTE.prefijo}.borrarPlan`, (_, x) => borrarPlan(deLista(x)));
+  comando(`${AGENTE.prefijo}.activar`, async r => {
     const hayNode = await new Promise<boolean>(ok => execFile('node', ['--version'], e => ok(!e)));
     if (!hayNode) throw new Error('hace falta Node.js 18 o posterior. Instálalo desde nodejs.org y reinicia VS Code.');
-    if (usaVersionClaude(r)) throw new Error('este proyecto ya usa Pasos IA para Claude Code, y las dos versiones a la vez se bloquean entre sí. Desactiva antes la otra con "Pasos IA: Desactivar en este proyecto".');
-    const si = await vscode.window.showInformationMessage('¿Activar Stepnod para Copilot en este proyecto?', {
+    const otra = incompatible(r);
+    if (otra) throw new Error(`este proyecto ya usa ${otra}, y las dos versiones a la vez se bloquean entre sí. Desactiva antes la otra con "${otra}: Desactivar en este proyecto".`);
+    const si = await vscode.window.showInformationMessage(`¿Activar ${AGENTE.producto} en este proyecto?`, {
       modal: true,
-      detail: 'Se añadirá a .mcp.json un servidor local, con sus herramientas ya permitidas, y se creará .github/hooks/stepnod-copilot.json, que impide a Copilot editar archivos o ejecutar comandos sin un paso aprobado.',
+      detail: DETALLE_ACTIVAR,
     }, 'Activar');
     if (!si) return;
     conectar(r, dist);
     abrir();
-    void vscode.window.showInformationMessage('Stepnod para Copilot activado. Abre una conversación nueva de Copilot para que lo detecte.');
+    void vscode.window.showInformationMessage(`${AGENTE.producto} activado. Abre una conversación nueva de ${AGENTE.programa} para que lo detecte.`);
   });
-  comando('stepnodCopilot.pausa', r => {
+  comando(`${AGENTE.prefijo}.pausa`, r => {
     if (!estaActivo(r)) throw new Error('no está activado en este proyecto.');
     if (enPausa(r)) fs.rmSync(rutaPausa(r)); else fs.writeFileSync(rutaPausa(r), '');
   });
-  comando('stepnodCopilot.desactivar', async r => {
-    const si = await vscode.window.showWarningMessage('¿Desactivar Stepnod para Copilot en este proyecto?', {
-      modal: true, detail: 'Se borrarán el plan actual, el historial y las copias de archivos. Copilot podrá editar sin tu aprobación por pasos.',
+  comando(`${AGENTE.prefijo}.desactivar`, async r => {
+    const si = await vscode.window.showWarningMessage(`¿Desactivar ${AGENTE.producto} en este proyecto?`, {
+      modal: true, detail: `Se borrarán el plan actual, el historial y las copias de archivos. ${AGENTE.nombre} podrá editar sin tu aprobación por pasos.`,
     }, 'Desactivar');
     if (si) desconectar(r);
   });
 
   /** Instala la versión publicada. Solo se llama cuando el usuario pulsa "Actualizar". */
   async function instalar(v: Version) {
-    await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Actualizando Stepnod para Copilot a ${v.version}` }, async () => {
+    await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Actualizando ${AGENTE.producto} a ${v.version}` }, async () => {
       const datos = await descargar(v);
       // globalStorageUri no es de tipo "file", el único que admite la instalación.
-      const archivo = vscode.Uri.file(path.join(ctx.globalStorageUri.fsPath, `stepnod-copilot-${v.version}.vsix`));
+      const archivo = vscode.Uri.file(path.join(ctx.globalStorageUri.fsPath, `${AGENTE.paquete}-${v.version}.vsix`));
       await vscode.workspace.fs.createDirectory(ctx.globalStorageUri);
       await vscode.workspace.fs.writeFile(archivo, datos);
       try { await vscode.commands.executeCommand('workbench.extensions.installExtension', archivo); } finally { await vscode.workspace.fs.delete(archivo); }
     });
     const recargar = await vscode.window.showInformationMessage(
-      `Stepnod para Copilot ${v.version} instalado. Recarga VS Code y abre conversaciones nuevas de Copilot. Al recargar se interrumpe lo que Copilot esté haciendo.`, 'Recargar ahora');
+      `${AGENTE.producto} ${v.version} instalado. Recarga VS Code y abre conversaciones nuevas de ${AGENTE.programa}. Al recargar se interrumpe lo que ${AGENTE.nombre} esté haciendo.`, 'Recargar ahora');
     if (recargar) await vscode.commands.executeCommand('workbench.action.reloadWindow');
   }
 
@@ -600,22 +677,22 @@ export function activate(ctx: vscode.ExtensionContext) {
     await ctx.globalState.update('ultimaBusqueda', Date.now());
     const v = await buscarVersion(actual);
     if (!v) {
-      if (manual) void vscode.window.showInformationMessage(`Stepnod para Copilot ${actual} es la última versión.`);
+      if (manual) void vscode.window.showInformationMessage(`${AGENTE.producto} ${actual} es la última versión.`);
       return;
     }
     if (!manual && ctx.globalState.get('versionOmitida') === v.version) return;
-    const x = await vscode.window.showInformationMessage(`Hay una versión nueva de Stepnod para Copilot: ${v.version} (tienes la ${actual}).`, 'Actualizar', 'Ver cambios', 'Omitir esta versión');
+    const x = await vscode.window.showInformationMessage(`Hay una versión nueva de ${AGENTE.producto}: ${v.version} (tienes la ${actual}).`, 'Actualizar', 'Ver cambios', 'Omitir esta versión');
     if (x === 'Actualizar') await instalar(v);
     if (x === 'Ver cambios') await vscode.env.openExternal(vscode.Uri.parse(v.notas));
     if (x === 'Omitir esta versión') await ctx.globalState.update('versionOmitida', v.version);
   }
-  ctx.subscriptions.push(vscode.commands.registerCommand('stepnodCopilot.actualizar', () => intentar(() => buscarActualizacion(true))));
+  ctx.subscriptions.push(vscode.commands.registerCommand(`${AGENTE.prefijo}.actualizar`, () => intentar(() => buscarActualizacion(true))));
 
   /** Búsqueda automática. La hora se comparte entre ventanas, y sin conexión no molesta. */
   function buscarSiToca() {
-    if (!vscode.workspace.getConfiguration('stepnodCopilot').get('buscarActualizaciones', true)) return;
+    if (!vscode.workspace.getConfiguration(AGENTE.prefijo).get('buscarActualizaciones', true)) return;
     if (Date.now() - ctx.globalState.get('ultimaBusqueda', 0) < CADA_MS) return;
-    buscarActualizacion(false).catch(e => console.warn('Stepnod, actualizaciones:', (e as Error).message));
+    buscarActualizacion(false).catch(e => console.warn(`${AGENTE.marca}, actualizaciones:`, (e as Error).message));
   }
   if (ctx.extensionMode === vscode.ExtensionMode.Production) {
     const primera = setTimeout(buscarSiToca, 15_000), siguientes = setInterval(buscarSiToca, 30 * 60_000);
@@ -624,11 +701,11 @@ export function activate(ctx: vscode.ExtensionContext) {
 
   const r = raiz();
   if (r && estaActivo(r)) {
-    try { actualizar(r, dist); } catch (e) { void vscode.window.showErrorMessage(`Stepnod: ${(e as Error).message}`); }
+    try { actualizar(r, dist); } catch (e) { void vscode.window.showErrorMessage(`${AGENTE.marca}: ${(e as Error).message}`); }
   }
   refrescar();
   const reloj = setInterval(refrescar, 500);
-  ctx.subscriptions.push({ dispose: () => clearInterval(reloj) });
+  ctx.subscriptions.push({ dispose: () => { clearInterval(reloj); probando?.parar(); salida?.dispose(); } });
 
-  return { planes: () => planesLista().map(a => [a.plan.id, a.plan.titulo]), paraPanel: () => paraPanel(vista()), vista, mandar, editarPlan, abrirSesion, abrirFragmento, abrirArchivoPaso, verCambio, verCambios, deshacer, recuperar, verGuia, buscarSiToca, lista: () => pasosLista().map(p => [p.titulo, resumir(p, p.faltan.length > 0)[1]]), panelAbierto: () => !!panel };
+  return { agente: AGENTE, planes: () => planesLista().map(a => [a.plan.id, a.plan.titulo]), paraPanel: () => paraPanel(vista()), vista, mandar, commitPaso, pararPrueba: () => probando?.parar(), editarPlan, abrirSesion, abrirFragmento, abrirArchivoPaso, verCambio, verCambios, deshacer, recuperar, verGuia, buscarSiToca, lista: () => pasosLista().map(p => [p.titulo, resumir(p, p.faltan.length > 0)[1]]), panelAbierto: () => !!panel };
 }

@@ -1,6 +1,7 @@
 // Prueba la búsqueda de versiones con respuestas simuladas de GitHub.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { AGENTE } from '#agente/agente';
 import { REPO, buscarVersion, descargar, esMayor } from '../src/version.ts';
 
 assert.deepEqual([['v0.10.0', '0.9.9'], ['1.0.0', '0.9.9'], ['0.5.0', '0.5.0'], ['0.4.9', '0.5.0'], ['v1', '0.5.0'], ['v1.0.0-beta', '0.5.0']]
@@ -8,8 +9,8 @@ assert.deepEqual([['v0.10.0', '0.9.9'], ['1.0.0', '0.9.9'], ['0.5.0', '0.5.0'], 
 
 const vsix = Buffer.from('contenido');
 const digest = 'sha256:' + createHash('sha256').update(vsix).digest('hex');
-const url = `https://github.com/${REPO}/releases/download/v0.6.0/stepnod-copilot.vsix`;
-const publicada = (x = {}) => ({ tag_name: 'v0.6.0', html_url: 'h', assets: [{ name: 'stepnod-copilot.vsix', browser_download_url: url, digest, ...x }] });
+const url = `https://github.com/${REPO}/releases/download/v0.6.0/${AGENTE.paquete}.vsix`;
+const publicada = (x = {}) => ({ tag_name: 'v0.6.0', html_url: 'h', assets: [{ name: `${AGENTE.paquete}.vsix`, browser_download_url: url, digest, ...x }] });
 let respuesta: () => Response;
 globalThis.fetch = async () => respuesta();
 
