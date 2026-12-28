@@ -5,7 +5,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as readline from 'node:readline';
-import { anunciado, guardarPlan, ordenar, leerPlan } from '../src/nucleo.ts';
+import { anunciado, atendido, guardarPlan, ordenar, leerPlan, reiniciar, sinRecoger } from '../src/nucleo.ts';
 import { editar } from '../src/edicion.ts';
 
 const dist = path.join(import.meta.dirname, '..', 'dist');
@@ -378,6 +378,57 @@ try {
   assert.match(cont, /## extra: Extra \(pendiente\)/);
   assert.doesNotMatch(cont, /PLAN EDITADO/);
   assert.equal(plan().ediciones, undefined);
+
+  // Decisiones tomadas cuando Claude ya ha respondido: hay que saber que nadie las recogerá
+  const F = sesion('F'), G = sesion('G');
+  const atiende = () => atendido(raiz, plan()), repetir = () => { const q = plan(); reiniciar(q.pasos[0]); guardarPlan(raiz, q); };
+  const caduca = () => fs.utimesSync(f('.pasos/actividad'), new Date(0), new Date(0));
+  assert.equal((await F.usar('presentar_plan', { titulo: 'atención', contexto: 'c', pasos: [def('p'), def('q')] })).e, false);
+  assert.equal(atiende(), true);
+  caduca();
+  r = F.usar('solicitar_aprobacion', { id: 'p' });
+  await espera(600);
+  assert.equal(atiende(), true, 'mientras espera, atiende');
+  orden('p', 'aceptar', { ejecutor: 'agente', revisar: true });
+  await r;
+  caduca();
+  orden('q', 'aceptar', { ejecutor: 'agente' });
+  assert.deepEqual([atiende(), sinRecoger(paso('q'))], [true, true], 'mientras desarrolla otro paso, volverá');
+  assert.equal(await F.puede('Bash', { command: 'ls' }), true);
+  assert.ok(Date.now() - fs.statSync(f('.pasos/actividad')).mtimeMs < 20_000, 'sus comandos también cuentan');
+  // Se interrumpe la espera de la revisión y después se piden correcciones
+  F.usar('completar_paso', { id: 'p', resumen: 'r', resultado: 'ok' });
+  await espera(1500);
+  F.cancelar();
+  await espera(700);
+  assert.equal(atiende(), false, 'al interrumpir, deja de atender');
+  orden('p', 'corregir', { comentario: 'falta x' });
+  assert.deepEqual([atiende(), sinRecoger(paso('p'))], [false, true]);
+  // Otra conversación lo continúa y se lleva las correcciones
+  assert.match((await G.usar('continuar_plan')).t, /Tienes "p" en desarrollo/);
+  assert.equal(atiende(), true);
+  assert.match((await G.usar('solicitar_aprobacion', { id: 'p' })).t, /CORRECCIONES[^]*falta x/);
+  r = G.usar('completar_paso', { id: 'p', resumen: 'r', resultado: 'ok' });
+  await espera(1200);
+  orden('p', 'aprobar');
+  await r;
+  await G.usar('solicitar_aprobacion', { id: 'q' });
+  assert.match((await G.usar('completar_paso', { id: 'q', resumen: 'r', resultado: 'ok' })).t, /el plan ha terminado/);
+  assert.equal(atiende(), false, 'plan terminado');
+  // Deshacer y volver a decidir
+  for (const [accion, x, dice] of [['aceptar', { ejecutor: 'agente' }, /^APROBADO/], ['aceptar', { ejecutor: 'guia' }, /^GUÍA PEDIDA/], ['cambios', { comentario: 'más corto' }, /^CAMBIOS PEDIDOS/]] as const) {
+    repetir();
+    orden('p', accion, x);
+    caduca();
+    assert.deepEqual([atiende(), sinRecoger(paso('p'))], [false, true], accion);
+    assert.match((await G.usar('continuar_plan')).t, /p/);
+    assert.match((await G.usar('solicitar_aprobacion', { id: 'p' })).t, dice);
+    assert.equal(sinRecoger(paso('p')), false, 'ya lo sabe');
+  }
+  assert.equal((await A.usar('esperar_avances')).e, false);
+  caduca();
+  await A.usar('esperar_avances');
+  assert.equal(atiende(), false, 'lo que hagan otras sesiones no cuenta');
   console.log('OK: servidores y hook');
 } finally {
   await Promise.all(servidores.map(s => new Promise(ok => { s.on('exit', ok); s.kill(); })));

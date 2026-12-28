@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { Orden, Paso, Plan, REGLAS, archivosComunes, bloqueos, conCerrojo, dentro, enMarcha, enPausa, esDeHumano, guardarPlan, reiniciar, seApoyanEn, leerPlan, ordenar, rutaPausa, terminado } from './nucleo';
+import { Orden, Paso, Plan, REGLAS, archivosComunes, atendido, sinRecoger, bloqueos, conCerrojo, dentro, enMarcha, enPausa, esDeHumano, guardarPlan, reiniciar, seApoyanEn, leerPlan, ordenar, rutaPausa, terminado } from './nucleo';
 import { deshacerArchivos, leerCopia, prepararDeshacer, recuperarArchivos, sePuedeDeshacer, sePuedeRecuperar } from './copias';
 import { Archivado, borrarArchivado, leerArchivado, leerHistorial, retomar } from './historial';
 import { exportar } from './exportar';
@@ -16,7 +16,8 @@ const CADA_MS = 6 * 3600_000;
 const esArchivo = (abs?: string) => !!abs && !!fs.statSync(abs, { throwIfNoEntry: false })?.isFile();
 
 /** Icono y texto de un paso en la vista lateral. Usa los mismos nombres que el diagrama (media/panel.js). */
-function resumir(p: Paso, bloqueado: boolean): [icono: string, texto: string, color?: string] {
+function resumir(p: Paso & { sinClaude?: boolean }, bloqueado: boolean): [icono: string, texto: string, color?: string] {
+  if (p.sinClaude) return ['debug-continue', 'Falta que Claude continúe', 'charts.yellow'];
   switch (p.estado) {
     case 'hecho': return ['check', 'Hecho', 'charts.green'];
     case 'omitido': return ['dash', 'Omitido'];
@@ -56,12 +57,14 @@ Lo que está dentro de este comentario no cuenta. Ejemplos:
 
 const CONTINUAR = 'Continúa el plan actual de Pasos IA: llama a la herramienta mcp__pasos__continuar_plan y sigue sus indicaciones.';
 
-interface Aviso { clave: string; texto: string; paso?: string; /** Claude está parado o te toca a ti. */ importante: boolean }
+interface Aviso { clave: string; texto: string; paso?: string; /** Claude está parado o te toca a ti. */ importante: boolean; /** Ofrece abrir Claude. */ continuar?: boolean }
 
 /** Todo lo que merece un aviso en el estado actual del plan. La clave cambia cuando el motivo es nuevo. */
-function avisosDe(plan: Plan & { pasos: (Paso & { decidible: boolean; deHumano: boolean })[] }): Aviso[] {
+function avisosDe(plan: Plan & { pasos: (Paso & { decidible: boolean; deHumano: boolean; sinClaude: boolean })[] }): Aviso[] {
   const lista: Aviso[] = [];
+  let parado: Paso | undefined;
   for (const p of plan.pasos) {
+    if (p.sinClaude) parado ??= p;
     const poner = (motivo: string, texto: string, importante = true) => lista.push({ clave: `${p.id}/${p.revision}/${motivo}`, texto: `${texto}: ${p.titulo}`, paso: p.id, importante });
     if (p.esperando && p.decidible) poner('aprobar', 'Claude espera tu aprobación');
     if (p.estado === 'en_desarrollo' && p.peticion) poner(`permiso/${p.peticion.archivos}`, `${p.ejecutor === 'sesion' ? 'Otra sesión de Claude' : 'Claude'} pide permiso para tocar otros archivos`);
@@ -69,6 +72,8 @@ function avisosDe(plan: Plan & { pasos: (Paso & { decidible: boolean; deHumano: 
     if (p.estado === 'en_desarrollo' && p.guia) poner('guia', 'Tu guía está lista');
     if (p.estado === 'hecho' && !p.deHumano && !p.revisar) poner('hecho', 'Paso terminado', false);
   }
+  // Con abrir Claude una vez basta para todos.
+  if (parado) lista.push({ clave: `${parado.id}/${parado.revision}/parado/${parado.ronda}`, texto: `Claude ya no está atendiendo el plan y falta que continúe: ${parado.titulo}`, paso: parado.id, importante: true, continuar: true });
   if (plan.pasos.every(terminado)) lista.push({ clave: `fin/${plan.pasos.map(p => p.revision)}`, texto: `Plan terminado: ${plan.titulo}`, importante: false });
   return lista;
 }
@@ -105,13 +110,23 @@ export function activate(ctx: vscode.ExtensionContext) {
     };
   }
 
+  /** Desde cuándo nadie recoge cada decisión. Lo normal es que Claude tarde menos de un segundo. */
+  const paradoDesde = new Map<string, number>();
+  function sinClaude(r: string, plan: Plan): Set<string> {
+    const claves = new Map((plan.pasos.some(sinRecoger) && !atendido(r, plan) ? plan.pasos.filter(sinRecoger) : []).map(p => [`${plan.id}/${p.id}/${p.revision}/${p.ronda}/${p.estado}`, p.id]));
+    for (const c of paradoDesde.keys()) if (!claves.has(c)) paradoDesde.delete(c);
+    for (const c of claves.keys()) if (!paradoDesde.has(c)) paradoDesde.set(c, Date.now());
+    return new Set([...claves].filter(([c]) => Date.now() - paradoDesde.get(c)! > 2000).map(([, id]) => id));
+  }
+
   /** Un plan del historial se muestra igual, pero en él no se decide nada. */
   function mostrar(r: string, plan: Plan, archivado = false) {
+    const parados = archivado ? new Set<string>() : sinClaude(r, plan);
     return { ...plan, pasos: plan.pasos.map(p => {
         const faltan = bloqueos(plan, p);
         const decidible = !archivado && p.estado === 'pendiente' && !faltan.length;
         return {
-          ...p, faltan, decidible, editable: !archivado && p.estado === 'pendiente', deHumano: esDeHumano(p),
+          ...p, sinClaude: parados.has(p.id), faltan, decidible, editable: !archivado && p.estado === 'pendiente', deHumano: esDeHumano(p),
           abribles: p.archivos.map(a => esArchivo(dentro(r, a))),
           // Dos trabajos a la vez sobre el mismo archivo se pisarían.
           choca: decidible ? plan.pasos.filter(o => o !== p && enMarcha(o) && archivosComunes(r, p, o).length).map(o => o.titulo) : [],
@@ -388,6 +403,7 @@ export function activate(ctx: vscode.ExtensionContext) {
       if (m.tipo === 'activar') void vscode.commands.executeCommand('pasos.activar');
       if (m.tipo === 'orden') void intentar(() => mandar(m.orden));
       if (m.tipo === 'editar') void intentar(() => editarPlan(m.edicion, m.n));
+      if (m.tipo === 'continuar') void intentar(() => abrirClaude(CONTINUAR, 'para que continúe el plan'));
       if (m.tipo === 'abrirSesion') void intentar(() => abrirSesion(m.id));
       if (m.tipo === 'verGuia') void intentar(() => verGuia(m.id));
       if (m.tipo === 'copiar') void intentar(() => copiar(m.id, m.i));
@@ -429,8 +445,9 @@ export function activate(ctx: vscode.ExtensionContext) {
     // El final del plan ya dice que su último paso terminó.
     if (nuevos.some(a => !a.paso)) nuevos = nuevos.filter(a => a.importante || !a.paso);
     for (const a of nuevos) {
-      void vscode.window.showInformationMessage(a.texto, ...(a.paso ? ['Ver paso'] : ['Ver plan', 'Exportar'])).then(x => {
-        if (x === 'Exportar') void intentar(() => exportarPlan()); else if (x) abrir(a.paso);
+      void vscode.window.showInformationMessage(a.texto, ...(a.continuar ? ['Abrir Claude', 'Ver paso'] : a.paso ? ['Ver paso'] : ['Ver plan', 'Exportar'])).then(x => {
+        if (x === 'Abrir Claude') void intentar(() => abrirClaude(CONTINUAR, 'para que continúe el plan'));
+        else if (x === 'Exportar') void intentar(() => exportarPlan()); else if (x) abrir(a.paso);
       });
     }
   }
@@ -459,13 +476,14 @@ export function activate(ctx: vscode.ExtensionContext) {
     const pasos = v.plan?.pasos ?? [];
     // Lo que tiene a Claude parado hasta que el usuario responda.
     const espera = pasos.find(p => p.esperando && p.decidible) ?? pasos.find(p => p.peticion) ?? pasos.find(p => p.estado === 'revision');
+    const parado = pasos.some(p => p.sinClaude);
     const que = !espera ? '' : espera.estado === 'revision' ? 'revisar resultado' : espera.peticion ? 'dar permiso' : 'aprobar paso';
     const tuyo = pasos.find(p => p.deHumano && p.estado === 'en_desarrollo');
     const hechos = pasos.filter(terminado).length;
     barra.text = v.pausa ? '$(debug-pause) Pasos IA en pausa'
-      : espera ? `$(bell-dot) Pasos IA: ${que}` : tuyo ? `$(person) Pasos IA: te toca "${tuyo.titulo}"` : `$(type-hierarchy) Pasos IA ${hechos}/${pasos.length}`;
+      : espera ? `$(bell-dot) Pasos IA: ${que}` : parado ? '$(debug-continue) Pasos IA: falta que Claude continúe' : tuyo ? `$(person) Pasos IA: te toca "${tuyo.titulo}"` : `$(type-hierarchy) Pasos IA ${hechos}/${pasos.length}`;
     barra.tooltip = v.plan?.titulo ?? 'Sin plan todavía';
-    barra.backgroundColor = v.pausa || espera ? new vscode.ThemeColor('statusBarItem.warningBackground') : undefined;
+    barra.backgroundColor = v.pausa || espera || parado ? new vscode.ThemeColor('statusBarItem.warningBackground') : undefined;
     barra.show();
 
     if (v.plan && v.plan.id !== planVisto) {

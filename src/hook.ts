@@ -1,7 +1,7 @@
 // Hook PreToolUse: una sesión solo edita el proyecto o ejecuta comandos si tiene un paso aprobado.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { CARPETA, REGLAS, anunciado, enPausa, leerPlan, pasoDeSesion } from './nucleo';
+import { CARPETA, REGLAS, anunciado, enPausa, latir, leerPlan, pasoDeSesion } from './nucleo';
 import { guardarCopia } from './copias';
 
 const RAIZ = path.resolve(__dirname, '..', '..');
@@ -39,6 +39,7 @@ const responder = (r: object) => process.stdout.write(JSON.stringify({ hookSpeci
 
 try {
   const e: Entrada = JSON.parse(fs.readFileSync(0, 'utf8'));
+  latir(RAIZ, e.session_id);
   if (e.tool_name.startsWith('mcp__pasos__')) {
     // El servidor no sabe qué sesión lo llama: se lo decimos aquí, donde el agente no puede falsearlo.
     responder({ permissionDecision: 'allow', updatedInput: { ...e.tool_input, _sesion: e.session_id } });

@@ -5,7 +5,7 @@
   const TEXTO = {
     hecho: ['check', 'Hecho'], en_desarrollo: ['giro', 'En desarrollo'], cambios: ['lapiz', 'Cambios pedidos'],
     omitido: ['raya', 'Omitido'], espera: ['campana', 'Espera tu aprobación'], aceptado: ['reloj', 'Aceptado, en cola'],
-    sin_abrir: ['flecha', 'Falta iniciar la otra sesión'], preparando_guia: ['giro', 'Claude prepara tu guía'], tuyo: ['aviso', 'Te toca a ti'],
+    sin_abrir: ['flecha', 'Falta iniciar la otra sesión'], sin_claude: ['flecha', 'Falta que Claude continúe'], preparando_guia: ['giro', 'Claude prepara tu guía'], tuyo: ['aviso', 'Te toca a ti'],
     revision: ['ojo', 'Espera tu revisión'], permiso: ['llave', 'Pide tocar otros archivos'],
     a_medias: ['reloj', 'Quedó a medias'], sin_empezar: ['circulo', 'Sin empezar'], sin_revisar: ['ojo', 'Quedó sin revisar'],
     listo: ['circulo', 'Listo para revisar'], bloqueado: ['candado', 'Bloqueado'],
@@ -43,7 +43,7 @@
   // En un plan del historial solo importa cómo quedó cada paso.
   const situacion = p => datos.archivado ? (p.estado === 'hecho' || p.estado === 'omitido' ? p.estado : p.estado === 'revision' ? 'sin_revisar'
     : p.estado === 'pendiente' || p.estado === 'cambios' ? 'sin_empezar' : 'a_medias') : situacionActual(p);
-  const situacionActual = p => p.estado === 'aceptado' && p.ejecutor === 'sesion' ? 'sin_abrir'
+  const situacionActual = p => p.sinClaude ? 'sin_claude' : p.estado === 'aceptado' && p.ejecutor === 'sesion' ? 'sin_abrir'
     : p.estado === 'en_desarrollo' && p.deHumano ? 'tuyo'
     : p.estado === 'en_desarrollo' && p.peticion ? 'permiso'
     : p.estado !== 'pendiente' ? p.estado : p.faltan.length ? 'bloqueado' : p.esperando ? 'espera' : 'listo';
@@ -233,12 +233,13 @@
 
   /** Lo que espera algo del usuario. Primero, lo que tiene a Claude parado. */
   const PARADOS = ['espera', 'permiso', 'revision'];
-  const ORDEN_TURNO = [...PARADOS, 'sin_abrir', 'tuyo', 'listo'];
+  const ORDEN_TURNO = [...PARADOS, 'sin_claude', 'sin_abrir', 'tuyo', 'listo'];
   const pendientes = pasos => pasos.filter(p => ORDEN_TURNO.includes(situacion(p))).sort((a, b) => ORDEN_TURNO.indexOf(situacion(a)) - ORDEN_TURNO.indexOf(situacion(b)));
   function turno(pasos) {
     const mios = pendientes(pasos);
     const cuantos = (...s) => mios.filter(p => s.includes(situacion(p))).length;
     const frases = [[cuantos('espera', 'listo'), 'paso espera tu decisión', 'pasos esperan tu decisión'], [cuantos('permiso'), 'paso pide permiso', 'pasos piden permiso'], [cuantos('revision'), 'paso por revisar', 'pasos por revisar'],
+      [cuantos('sin_claude'), 'paso espera a que Claude continúe', 'pasos esperan a que Claude continúe'],
       [cuantos('sin_abrir'), 'sesión por iniciar', 'sesiones por iniciar'],
       [cuantos('tuyo'), 'paso para que lo desarrolles tú', 'pasos para que los desarrolles tú']]
       .filter(f => f[0]).map(([n, uno, varios]) => `${n} ${n === 1 ? uno : varios}`);
@@ -272,6 +273,8 @@
 
   const pedirAExtension = (tipo, p) => vscode.postMessage({ tipo, id: p.id, revision: p.revision });
 
+  const continuar = () => vscode.postMessage({ tipo: 'continuar' });
+
   /** Opciones del desplegable: [texto, acción]; sin acción es un rótulo. */
   function opciones(plan, p) {
     const sit = situacion(p), lista = [];
@@ -287,6 +290,7 @@
     if (sit === 'permiso') lista.push(['Permitir los archivos', () => mandar(plan, p, 'permitir')], ['No permitir', () => mandar(plan, p, 'denegar', { comentario: '' })]);
     if (p.cambios?.some(c => c.visible)) lista.push(['Ver los cambios', () => vscode.postMessage({ tipo: 'verCambios', id: p.id })]);
     if (sit === 'bloqueado') lista.push([`Antes debe terminar: ${p.faltan.map(id => plan.pasos.find(x => x.id === id).titulo).join(', ')}`]);
+    if (sit === 'sin_claude') lista.push(['Abrir Claude para continuar', continuar]);
     if (sit === 'sin_abrir') lista.push(['Abrir la sesión otra vez', () => vscode.postMessage({ tipo: 'abrirSesion', id: p.id })]);
     if (p.guia) lista.push(['Ver guía completa', () => vscode.postMessage({ tipo: 'verGuia', id: p.id })]);
     if (sit === 'tuyo') lista.push(['Marcar como terminado', () => mandar(plan, p, 'terminar', { comentario: borradores[`${plan.id}/${p.id}/${p.revision}`] ?? '' })]);
@@ -499,6 +503,7 @@
     if (p.indicaciones) d.append(el('h3', { textContent: 'Indicaciones que diste' }), el('p', { className: 'texto', textContent: p.indicaciones }));
     if (sit === 'revision' || sit === 'permiso') d.append(el('h3', { textContent: sit === 'revision' ? 'Qué había que hacer' : 'Qué hay que hacer' }));
     d.append(el('p', { className: 'texto', textContent: p.descripcion }));
+    if (sit === 'sin_claude') d.querySelector('.estado').after(el('p', { className: 'choque', textContent: 'Tu decisión está guardada, pero Claude ya no está atendiendo el plan. Escribe «continúa el plan de Pasos IA» en su conversación o abre una nueva.' }));
     if (sit === 'sin_abrir') d.append(el('p', { className: 'texto', textContent: 'En la pestaña nueva de Claude, pulsa Enter para enviar el encargo.' }));
     if (p.comentario) d.append(el('h3', { textContent: 'Cambios que pediste' }), el('p', { className: 'texto', textContent: p.comentario }));
     if (p.comprobacion) d.append(el('h3', { textContent: 'Cómo se comprueba' }), el('p', { className: 'texto', textContent: p.comprobacion }));
@@ -589,7 +594,7 @@
         boton('principal', 'Aceptar paso', () => aceptar(plan, p, elecciones[clave] ?? p.sugerido ?? 'agente'), 'aceptar'),
         boton('secundario', 'Pedir cambios', () => pedirCambios(p)), boton('secundario', 'Omitir', () => enviar('omitir'))));
     }
-    if (!['aceptado', 'preparando_guia', 'en_desarrollo'].includes(p.estado)) return null;
+    if (!['aceptado', 'preparando_guia', 'en_desarrollo'].includes(p.estado) && sit !== 'sin_claude') return null;
     const reasignar = boton('secundario', 'Reasignar', () => enviar('reasignar'));
     reasignar.title = 'El paso vuelve a quedar pendiente. Los cambios ya hechos en los archivos se conservan.';
     if (sit === 'tuyo') {
@@ -599,6 +604,8 @@
         el('div', { className: 'acciones' }, boton('principal', 'Marcar como terminado', () => enviar('terminar', { comentario: n.value })), reasignar));
     }
     const acciones = el('div', { className: 'acciones' });
+    if (sit === 'sin_claude') acciones.append(boton('principal', 'Abrir Claude', continuar));
+    if (p.estado === 'cambios') return el('div', { className: 'pie' }, acciones);
     if (sit === 'sin_abrir') acciones.append(boton('principal', 'Abrir la sesión otra vez', () => vscode.postMessage({ tipo: 'abrirSesion', id: p.id })));
     acciones.append(reasignar);
     return el('div', { className: 'pie' }, acciones, el('small', { textContent: 'Al reasignar, el paso vuelve a quedar pendiente. Los cambios ya hechos en los archivos se conservan.' }));

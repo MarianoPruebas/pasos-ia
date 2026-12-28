@@ -61,8 +61,8 @@ button:focus-visible, textarea:focus-visible { outline: 2px solid var(--vscode-f
 .caja.elegida { box-shadow: 0 0 0 2px var(--vscode-focusBorder); }
 .hecho { --c: var(--vscode-charts-green); }
 .en_desarrollo, .aceptado, .preparando_guia, .cambios { --c: var(--vscode-charts-blue); }
-.espera, .permiso, .revision, .tuyo, .sin_abrir, .listo { --c: var(--vscode-charts-yellow); }
-.caja.espera, .caja.permiso, .caja.revision, .caja.tuyo, .caja.sin_abrir { border-color: var(--c); background: color-mix(in srgb, var(--c) 16%, var(--vscode-editorWidget-background)); }
+.espera, .permiso, .revision, .tuyo, .sin_abrir, .sin_claude, .listo { --c: var(--vscode-charts-yellow); }
+.caja.espera, .caja.permiso, .caja.revision, .caja.tuyo, .caja.sin_abrir, .caja.sin_claude { border-color: var(--c); background: color-mix(in srgb, var(--c) 16%, var(--vscode-editorWidget-background)); }
 .caja.hecho .titulo, .caja.omitido .titulo, .caja.bloqueado .titulo { font-weight: normal; }
 .caja.hecho, .caja.omitido { border-color: transparent transparent transparent var(--c); }
 .caja.bloqueado { border-style: dashed; }

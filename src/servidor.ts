@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import * as readline from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import {
-  EJECUTORES, Guia, Paso, Plan, anunciado, bloqueos, conCerrojo, dentro, enMarcha, enRevision, esDeHumano, guardarPlan, leerPlan, leerReglas, pasoDeSesion, reiniciar, terminado,
+  EJECUTORES, Guia, Paso, Plan, anunciado, atendido, bloqueos, conCerrojo, dentro, enMarcha, enRevision, esDeHumano, guardarPlan, latir, leerPlan, leerReglas, pasoDeSesion, reiniciar, terminado,
 } from './nucleo';
 import { calcularCambios, estadoGit, prepararCopias } from './copias';
 import { archivar, esBorrador, podar } from './historial';
@@ -163,7 +163,27 @@ function cadenas(a: Args, k: string): string[] {
   if (!Array.isArray(v) || v.some(x => typeof x !== 'string')) throw new Error(`"${k}" debe ser una lista de textos.`);
   return [...new Set((v as string[]).map(x => x.trim()))];
 }
-const pausa = (ms: number) => new Promise(r => setTimeout(r, ms));
+let ultimoLatido = 0;
+/** Pausa entre consultas de una llamada que espera al usuario. Deja señal de que la sesión sigue atenta. */
+function pausa(sesion?: string) {
+  if (Date.now() - ultimoLatido > 5000) { ultimoLatido = Date.now(); latir(RAIZ, sesion); }
+  return new Promise(r => setTimeout(r, 300));
+}
+
+/** Pasos con cambios o guía pedidos de los que habla la respuesta en curso. */
+const contados = new Set<string>();
+/** Anota que la sesión que lleva el plan ya sabe lo que el usuario pidió en ellos. */
+function recoger(sesion?: string) {
+  const ids = [...contados];
+  contados.clear();
+  const falta = (plan?: Plan) => plan?.autor === sesion ? plan!.pasos.filter(p => ids.includes(p.id) && !p.recogido && (p.estado === 'cambios' || p.estado === 'preparando_guia')) : [];
+  if (!ids.length || !falta(leerPlan(RAIZ)).length) return;
+  conCerrojo(RAIZ, () => {
+    const plan = leerPlan(RAIZ), pasos = falta(plan);
+    for (const p of pasos) p.recogido = true;
+    if (pasos.length) guardarPlan(RAIZ, plan!);
+  });
+}
 
 function buscar(id: string): { plan: Plan; paso: Paso } {
   const plan = leerPlan(RAIZ);
@@ -187,6 +207,7 @@ function siguiente(plan: Plan, sesion?: string): { t: string; esperar: boolean }
   const libres = plan.pasos.filter(p => !bloqueos(plan, p).length
     && (p.estado === 'pendiente' || p.estado === 'cambios' || (p.estado === 'aceptado' && p.ejecutor === 'agente'))).map(p => p.id);
   if (guias.length || libres.length) {
+    for (const id of guias) contados.add(id);
     return { esperar: false, t: [
       guias.length ? `El usuario espera la guía de: ${guias.join(', ')}. Usa entregar_guia.` : '',
       libres.length ? `Pasos disponibles: ${libres.join(', ')}. Usa solicitar_aprobacion con el siguiente.` : '',
@@ -328,6 +349,7 @@ function recogerCorrecciones(plan: Plan, p: Paso): string {
 /** Respuesta para quien solicita un paso ya decidido; undefined si el usuario aún no ha decidido. */
 function resolver(plan: Plan, p: Paso, sesion?: string): string | undefined {
   const sigue = () => siguiente(plan, sesion).t;
+  if (p.estado === 'cambios' || p.estado === 'preparando_guia') contados.add(p.id);
   switch (p.estado) {
     case 'pendiente': return undefined;
     case 'hecho': return `HECHO: ${p.resumen}. ${sigue()}`;
@@ -374,7 +396,7 @@ async function solicitar({ a, sesion, cancelada }: Llamada): Promise<string> {
   let { planId, r } = intento();
   while (r === undefined) {
     if (Date.now() > limite) return 'El usuario aún no ha decidido. Vuelve a llamar a solicitar_aprobacion con el mismo id.';
-    await pausa(300);
+    await pausa(sesion);
     const { plan, paso } = buscar(id); // lectura sin cerrojo: solo se bloquea cuando hay novedades
     if (cancelada() || plan.id !== planId || paso.estado !== 'pendiente' || !paso.esperando) r = intento(planId).r;
   }
@@ -390,7 +412,7 @@ async function esperar({ sesion, cancelada }: Llamada): Promise<string> {
     if (!s.esperar) return s.t;
     if (cancelada()) return 'Cancelado.';
     if (Date.now() > limite) return 'Sin novedades todavía. Vuelve a llamar a esperar_avances.';
-    await pausa(300);
+    await pausa(sesion);
   }
 }
 
@@ -449,7 +471,7 @@ async function completar({ a, sesion, cancelada }: Llamada): Promise<string> {
     // Si se cancela, el resultado sigue esperando la revisión.
     if (cancelada()) return 'Cancelado.';
     if (Date.now() > limite) return 'El usuario aún no ha revisado el resultado. Vuelve a llamar a completar_paso con los mismos datos.';
-    await pausa(300);
+    await pausa(sesion);
     if (buscar(id).paso.estado !== 'revision') r = intento();
   }
   return r;
@@ -501,6 +523,8 @@ const tomar = ({ a, sesion }: Llamada) => prepararAntes(cadena(a, 'id'), (plan, 
 const continuar = ({ sesion }: Llamada) => conCerrojo(RAIZ, () => {
   const plan = leerPlan(RAIZ);
   if (!plan) throw new Error('Todavía no hay plan. Usa presentar_plan.');
+  // Si nadie va a recoger las correcciones de un paso, las hace esta sesión.
+  if (!atendido(RAIZ, plan)) for (const p of plan.pasos) if (p.ejecutor === 'agente' && p.estado === 'en_desarrollo' && p.porCorregir) p.sesion = sesion;
   const propio = pasoDeSesion(plan, sesion) ?? enRevision(plan, sesion);
   if (propio?.ejecutor === 'sesion') throw new Error(`Esta sesión solo se encarga de "${propio.id}". Termínalo con completar_paso.`);
   plan.autor = sesion;
@@ -544,7 +568,7 @@ async function pedirArchivos({ a, sesion, cancelada }: Llamada): Promise<string>
   let r = intento(true);
   while (r === undefined) {
     if (Date.now() > limite) return 'El usuario aún no ha respondido. Vuelve a llamar a pedir_archivos con los mismos datos.';
-    await pausa(300);
+    await pausa(sesion);
     const { paso } = buscar(id);
     if (cancelada() || paso.estado !== 'en_desarrollo' || !paso.peticion) r = intento(false);
   }
@@ -567,20 +591,27 @@ async function atender(m: { id?: unknown; method?: string; params?: any }) {
     case 'initialize':
       return enviar({ id: m.id, result: {
         protocolVersion: m.params?.protocolVersion ?? '2025-06-18',
-        capabilities: { tools: {} }, serverInfo: { name: 'pasos', version: '0.12.0' }, instructions: INSTRUCCIONES,
+        capabilities: { tools: {} }, serverInfo: { name: 'pasos', version: '0.12.1' }, instructions: INSTRUCCIONES,
       } });
     case 'ping': return enviar({ id: m.id, result: {} });
     case 'tools/list': return enviar({ id: m.id, result: { tools: HERRAMIENTAS } });
     case 'tools/call': {
       const { _sesion, ...a } = (m.params?.arguments ?? {}) as Args;
       const nombre = String(m.params?.name);
+      const s = typeof _sesion === 'string' ? _sesion : undefined;
       let salida: string, isError = false;
+      latir(RAIZ, s);
       try {
         if (!Object.hasOwn(ACCIONES, nombre)) throw new Error(`Herramienta desconocida: ${nombre}`);
-        salida = await ACCIONES[nombre]({ a, sesion: typeof _sesion === 'string' ? _sesion : undefined, cancelada: () => canceladas.has(m.id) });
+        salida = await ACCIONES[nombre]({ a, sesion: s, cancelada: () => canceladas.has(m.id) });
       } catch (e) { salida = (e as Error).message; isError = true; }
-      if (canceladas.delete(m.id)) return;
-      try { salida += novedades(typeof _sesion === 'string' ? _sesion : undefined); } catch { /* se entregarán en la próxima llamada */ }
+      // Al cancelar, el usuario ha interrumpido el turno.
+      if (canceladas.delete(m.id)) return latir(RAIZ, s, true);
+      try {
+        salida += novedades(s);
+        recoger(s);
+        latir(RAIZ, s, !!leerPlan(RAIZ)?.pasos.every(terminado));
+      } catch { /* se entregarán en la próxima llamada */ }
       return enviar({ id: m.id, result: { content: [{ type: 'text', text: salida }], isError } });
     }
     default: return enviar({ id: m.id, error: { code: -32601, message: 'Método no disponible' } });

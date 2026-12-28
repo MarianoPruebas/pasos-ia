@@ -48,6 +48,8 @@ export interface Paso {
   deshecho?: boolean;
   /** Quién conviene que lo haga, según las reglas del proyecto. Decide el usuario. */
   sugerido?: Ejecutor;
+  /** Claude ya sabe que el usuario pidió cambios o una guía. */
+  recogido?: boolean;
   /** Lo añadió el usuario desde el diagrama. */
   anadido?: boolean;
   /** El usuario dejó en blanco la comprobación o los archivos: los completa Claude. */
@@ -201,6 +203,37 @@ export function pasoDeSesion(plan: Plan | undefined, sesion: string | undefined)
 export const enRevision = (plan: Plan, sesion: string | undefined) =>
   plan.pasos.find(p => p.estado === 'revision' && p.sesion === sesion);
 
+// Claude Code no avisa de que un turno ha terminado. La sesión que lleva el plan deja aquí una señal
+// mientras espera o trabaja; si la señal es antigua, nadie recogerá lo que decida el usuario.
+const ACTIVIDAD = 'actividad';
+const VIGENCIA_MS = 45_000;
+
+/** "fin": la sesión ya no tiene motivo para seguir. */
+export function latir(raiz: string, sesion: string | undefined, fin = false) {
+  const plan = leerPlan(raiz);
+  if (!sesion || plan?.autor !== sesion) return;
+  const f = ruta(raiz, ACTIVIDAD);
+  try {
+    if (!fs.existsSync(f) || fs.readFileSync(f, 'utf8') !== sesion) fs.writeFileSync(f, sesion);
+    const t = fin ? new Date(0) : new Date();
+    fs.utimesSync(f, t, t);
+  } catch { /* solo es informativo */ }
+}
+
+/** Si la sesión que lleva el plan sigue pendiente de él. */
+export function atendido(raiz: string, plan: Plan): boolean {
+  // Si está desarrollando un paso, volverá al terminarlo.
+  if (plan.pasos.some(p => p.estado === 'en_desarrollo' && p.ejecutor === 'agente' && p.sesion === plan.autor && !p.porCorregir)) return true;
+  const f = ruta(raiz, ACTIVIDAD);
+  try {
+    return fs.readFileSync(f, 'utf8') === plan.autor && Date.now() - fs.statSync(f).mtimeMs < VIGENCIA_MS;
+  } catch { return plan.pasos.some(p => p.esperando); } // conversación abierta con una versión anterior
+}
+
+/** El usuario decidió algo que debe hacer la sesión que lleva el plan, y esta aún no lo sabe. */
+export const sinRecoger = (p: Paso) => (p.ejecutor === 'agente' && (p.estado === 'aceptado' || (p.estado === 'en_desarrollo' && !!p.porCorregir)))
+  || ((p.estado === 'cambios' || p.estado === 'preparando_guia') && !p.recogido);
+
 /** Devuelve un paso a "pendiente"; al subir la revisión caduca lo que hubiera en pantalla. */
 export function reiniciar(p: Paso) {
   p.estado = 'pendiente';
@@ -221,6 +254,7 @@ export function reiniciar(p: Paso) {
   delete p.peticion;
   delete p.denegado;
   delete p.deshecho;
+  delete p.recogido;
 }
 
 /** Aplica una orden del usuario. Devuelve false si ya no corresponde a lo que veía en pantalla. */

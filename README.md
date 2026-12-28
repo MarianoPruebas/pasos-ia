@@ -52,6 +52,12 @@ Si dejas en blanco la comprobación o los archivos de un paso nuevo, Claude los 
 
 Claude recibe tus cambios en su siguiente llamada a Pasos IA, no al instante. Si el plan ya había terminado, pídele "continúa el plan de Pasos IA".
 
+### Si Claude ya no está atendiendo
+
+Pasos IA no puede despertar una conversación que ya ha respondido. Si decides algo cuando Claude ha terminado, por ejemplo al deshacer un paso y volver a aceptarlo, la caja muestra **Falta que Claude continúe**. Escribe "continúa el plan de Pasos IA" en esa conversación, o pulsa **Abrir Claude** para seguir en una nueva.
+
+Si Claude se detuvo a mitad del plan, puede tardar hasta 45 segundos en aparecer.
+
 ### Archivos no anunciados
 
 Durante un paso, Claude solo puede editar los archivos que anunció. Si necesita otro, te pide permiso en el diagrama. Los comandos no se pueden limitar así: si uno cambia un archivo no anunciado, lo verás marcado en la revisión, siempre que el proyecto use Git.
