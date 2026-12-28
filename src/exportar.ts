@@ -27,6 +27,7 @@ function diagrama(pasos: Paso[]): string {
 export function exportar(plan: Plan): string {
   const partes = [`# ${titulo(plan.titulo)}`, `${plan.pasos.filter(terminado).length} de ${plan.pasos.length} pasos completados.`];
   if (plan.contexto) partes.push(plan.contexto);
+  if (plan.unPaso && plan.pasos.length === 1) partes.push(`**Por qué es un solo paso:** ${linea(plan.unPaso)}`);
   partes.push(diagrama(plan.pasos));
   plan.pasos.forEach((p, i) => {
     partes.push(`## ${i + 1}. ${titulo(p.titulo)}`, `**${ESTADO[p.estado]}**${p.ejecutor && p.estado !== 'omitido' ? `. Lo ${p.estado === 'hecho' ? 'hizo' : 'hace'} ${QUIEN[p.ejecutor]}.` : ''}`, p.descripcion);
@@ -43,5 +44,5 @@ export function exportar(plan: Plan): string {
     if (entregado && p.cambios?.length) partes.push(`**Archivos cambiados:**\n\n${p.cambios.map(c => `- ${codigo(c.archivo)} (${c.tipo})`).join('\n')}`);
     else if (p.archivos.length) partes.push(`**Archivos previstos:** ${p.archivos.map(codigo).join(', ')}`);
   });
-  return partes.join('\n\n') + '\n';
+  return partes.filter(Boolean).join('\n\n') + '\n';
 }

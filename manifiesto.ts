@@ -28,6 +28,16 @@ export const MANIFIESTO = {
         icon: '$(type-hierarchy)'
       },
       {
+        command: `${AGENTE.prefijo}.crear`,
+        title: 'Crear un plan a mano',
+        category: AGENTE.producto
+      },
+      {
+        command: `${AGENTE.prefijo}.archivar`,
+        title: 'Archivar el plan actual',
+        category: AGENTE.producto
+      },
+      {
         command: `${AGENTE.prefijo}.pausa`,
         title: 'Pausar o reanudar el control',
         category: AGENTE.producto
@@ -158,7 +168,7 @@ export const MANIFIESTO = {
       {
         view: `${AGENTE.prefijo}.lista`,
         when: `${AGENTE.prefijo}.activo`,
-        contents: `Todavía no hay un plan. Abre una conversación nueva de ${AGENTE.programa} y pídele un desarrollo.\n¿No aparece? [Revisar instalación](command:${AGENTE.prefijo}.revisar)`
+        contents: `Todavía no hay un plan. Abre una conversación nueva de ${AGENTE.programa} y pídele un desarrollo, o escribe tú los pasos.\n[Crear un plan a mano](command:${AGENTE.prefijo}.crear)\n¿No aparece? [Revisar instalación](command:${AGENTE.prefijo}.revisar)`
       },
       {
         view: `${AGENTE.prefijo}.historial`,
@@ -171,6 +181,16 @@ export const MANIFIESTO = {
           command: `${AGENTE.prefijo}.abrir`,
           when: `view == ${AGENTE.prefijo}.lista && ${AGENTE.prefijo}.activo`,
           group: 'navigation'
+        },
+        {
+          command: `${AGENTE.prefijo}.crear`,
+          when: `view == ${AGENTE.prefijo}.lista && ${AGENTE.prefijo}.activo`,
+          group: '0'
+        },
+        {
+          command: `${AGENTE.prefijo}.archivar`,
+          when: `view == ${AGENTE.prefijo}.lista && ${AGENTE.prefijo}.activo`,
+          group: '0'
         },
         {
           command: `${AGENTE.prefijo}.exportar`,

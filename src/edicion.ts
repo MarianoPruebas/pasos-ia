@@ -36,23 +36,24 @@ export function choques(raiz: string, pasos: Paso[], antes: Map<string, Set<stri
 
 const ELEGIDO = 'orden elegido por el usuario';
 
-function limpiar(raiz: string, t: Textos): Textos {
+/** "soloTitulo": en un plan del usuario, la descripción también se puede dejar en blanco. */
+function limpiar(raiz: string, t: Textos, soloTitulo?: boolean): Textos {
   const s = (x: unknown) => typeof x === 'string' ? x.trim() : '';
   const r = { titulo: s(t?.titulo).replace(/\s+/g, ' '), descripcion: s(t?.descripcion), comprobacion: s(t?.comprobacion), archivos: [...new Set((t?.archivos ?? []).map(s).filter(Boolean))] };
-  if (!r.titulo || !r.descripcion) throw new Error('Cada paso necesita un título y una descripción.');
+  if (!r.titulo || (!r.descripcion && !soloTitulo)) throw new Error(soloTitulo ? 'Cada paso necesita un título.' : 'Cada paso necesita un título y una descripción.');
   for (const a of r.archivos) if (!dentro(raiz, a)) throw new Error(`"${a}" no es un archivo de este proyecto.`);
   return r;
 }
 
 /** Pone los textos. Lo que el usuario deje en blanco tendrá que completarlo el agente. */
 function escribir(p: Paso, t: Textos, nuevo = false) {
-  const faltan = !t.comprobacion || (!t.archivos.length && (nuevo || p.archivos.length > 0 || !!p.porCompletar));
+  const faltan = !t.descripcion || !t.comprobacion || (!t.archivos.length && (nuevo || p.archivos.length > 0 || !!p.porCompletar));
   Object.assign(p, t);
   if (!t.comprobacion) delete p.comprobacion;
   if (faltan) p.porCompletar = true; else delete p.porCompletar;
 }
 
-function esperarA(p: Paso, ids: string[], motivo = ELEGIDO, motivos: Record<string, string> = {}) {
+export function esperarA(p: Paso, ids: string[], motivo = ELEGIDO, motivos: Record<string, string> = {}) {
   p.motivos ??= {};
   for (const id of ids) if (id !== p.id && !p.depende_de.includes(id)) { p.depende_de.push(id); p.motivos[id] = motivos[id] ?? motivo; }
 }
@@ -61,7 +62,7 @@ function noEsperarA(p: Paso, id: string) {
   if (p.motivos) delete p.motivos[id];
 }
 
-function crear(plan: Plan, t: Textos): Paso {
+export function crear(plan: Plan, t: Textos): Paso {
   const base = t.titulo.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40).replace(/^-|-$/g, '') || 'paso';
   const usados = new Set([...plan.pasos.map(p => p.id), ...plan.retirados ?? []]);
   let id = base;
@@ -161,7 +162,7 @@ export function editar(raiz: string, e: Edicion): { id: string; /** El plan ya h
     switch (e.tipo) {
       case 'modificar': {
         foco = editable(e.id);
-        escribir(foco, limpiar(raiz, e.datos));
+        escribir(foco, limpiar(raiz, e.datos, plan.manual));
         e.depende_de.forEach(buscar);
         for (const d of [...foco.depende_de]) if (!e.depende_de.includes(d)) noEsperarA(foco, d);
         esperarA(foco, e.depende_de);
@@ -170,7 +171,7 @@ export function editar(raiz: string, e: Edicion): { id: string; /** El plan ya h
       }
       case 'anadir': {
         const despues = e.antes_de.map(editable);
-        foco = crear(plan, limpiar(raiz, e.datos));
+        foco = crear(plan, limpiar(raiz, e.datos, plan.manual));
         foco.anadido = true;
         esperarA(foco, e.depende_de.map(d => buscar(d).id));
         for (const p of despues) esperarA(p, [foco.id]);
@@ -181,7 +182,7 @@ export function editar(raiz: string, e: Edicion): { id: string; /** El plan ya h
       }
       case 'dividir': {
         foco = editable(e.id);
-        const [una, otra] = e.partes.map(t => limpiar(raiz, t));
+        const [una, otra] = e.partes.map(t => limpiar(raiz, t, plan.manual));
         const segunda = crear(plan, otra);
         esperarA(segunda, foco.depende_de, ELEGIDO, foco.motivos);
         for (const p of plan.pasos) if (p.depende_de.includes(foco.id)) {
@@ -213,7 +214,7 @@ export function editar(raiz: string, e: Edicion): { id: string; /** El plan ya h
         if (otro.manual) foco.manual = [...foco.manual ?? [], ...otro.manual];
         if (!foco.archivos.length) foco.archivos = otro.archivos;
         if (otro.porCompletar) foco.porCompletar = true;
-        escribir(foco, limpiar(raiz, e.datos));
+        escribir(foco, limpiar(raiz, e.datos, plan.manual));
         esperarA(foco, otro.depende_de, ELEGIDO, otro.motivos);
         noEsperarA(foco, otro.id);
         for (const p of plan.pasos) if (p !== foco && p.depende_de.includes(otro.id)) {

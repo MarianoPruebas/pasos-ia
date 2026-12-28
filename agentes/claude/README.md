@@ -24,6 +24,17 @@ Desde la versión 0.5, Pasos IA busca versiones nuevas en GitHub cada 6 horas y 
 3. Abre una conversación **nueva** de Claude Code y pide un desarrollo.
 4. Cuando aparezca el diagrama, pulsa una caja para ver el detalle, elige quién hace el paso y pulsa **Aceptar paso**. También puedes **Pedir cambios** u **Omitir**. El botón **▾** de cada caja ofrece las mismas opciones sin salir del diagrama.
 
+### Crear el plan a mano
+
+Si prefieres decidir tú los pasos, pulsa **Crear un plan a mano** en el diagrama vacío o en la barra lateral, o ejecuta **Pasos IA: Crear un plan a mano**. Escribe qué quieres conseguir y los pasos, uno por línea. Puedes pegar una lista: se quitan los números y las viñetas.
+
+Las cajas aparecen conectadas en ese orden, con el texto **Sin completar**. Reorganízalas como en [cualquier plan](#cambiar-el-plan) y sigue de una de estas formas:
+
+- **Que los complete Claude:** se abre una conversación con el encargo escrito, y tienes que enviarlo. Claude lee el proyecto y rellena qué hay que hacer, cómo se comprueba y qué archivos toca cada paso. Después apruebas los pasos uno a uno.
+- **Completarlos tú:** usa **Editar paso...** en cada uno.
+
+Un paso sin completar solo lo puedes hacer tú, por tu cuenta o con una guía. En tu plan, Claude no añade, quita, junta ni reordena pasos, y solo cambia un título si se lo pides con **Pedir cambios**. Si ve un problema en el reparto, te lo dirá en el chat. Tampoco puede sustituirlo por otro mientras no esté terminado: para cerrarlo, ejecuta **Pasos IA: Archivar el plan actual** y pasará a **Planes anteriores**.
+
 ### Revisar el resultado
 
 Al aceptar un paso puedes escribir **indicaciones** para quien lo haga y elegir si quieres **revisar el resultado al terminar**. Pasos IA recuerda tu última elección.
@@ -180,6 +191,8 @@ Claude recibe estos criterios antes de crear el plan:
 
 - **Un buen paso** tiene un solo resultado, se puede comprobar por sí mismo, deja el proyecto funcionando y se revisa de una vez.
 - **Dos pasos son independientes** si ninguno necesita el resultado del otro, no tocan los mismos archivos ni recursos comunes, y el contrato entre ambos ya está fijado.
+
+Si Claude presenta todo el trabajo en un solo paso, la extensión le devuelve el plan una vez para que lo divida o explique por qué no conviene. Si se queda en uno, verás el motivo bajo el título del plan. Para que lo reparta, pulsa **Pedir cambios** y dile que lo divida. Los modelos más pequeños suelen dividir peor: si no te convence, prueba con uno superior.
 
 Cada caja muestra cómo se comprueba el paso, y en su detalle verás por qué depende de otros. El plan se rechaza si falta alguno de esos datos o si dos pasos sin orden entre sí anuncian el mismo archivo. Lo demás es criterio de Claude: si un corte no te convence, usa **Pedir cambios** o [cámbialo tú](#cambiar-el-plan).
 

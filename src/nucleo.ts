@@ -126,6 +126,10 @@ export interface UltimoCambio {
 }
 export interface Plan {
   id: string; titulo: string; contexto?: string; autor?: string; pasos: Paso[];
+  /** Lo creó el usuario: el agente completa los pasos, pero no cambia el reparto ni lo sustituye. */
+  manual?: boolean;
+  /** Por qué el agente presentó todo el trabajo en un solo paso. */
+  unPaso?: string;
   /** Sesiones que no están en VS Code, sino en una terminal. */
   terminales?: string[];
   /** El usuario cambió el plan en el diagrama. ediciones: lo que el agente aún no sabe. */
@@ -387,6 +391,8 @@ export function ordenar(raiz: string, o: Orden): boolean {
     switch (o.accion) {
       case 'aceptar':
         if (!decidible || !EJECUTORES.includes(o.ejecutor)) return false;
+        // Un paso con solo el título no dice a qué da permiso el usuario.
+        if (plan.manual && p.porCompletar && (o.ejecutor === 'agente' || o.ejecutor === 'sesion')) return false;
         p.ejecutor = o.ejecutor;
         if (o.indicaciones?.trim()) p.indicaciones = o.indicaciones.trim();
         if (o.comando !== undefined) p.comando = limpiarComando(o.comando);

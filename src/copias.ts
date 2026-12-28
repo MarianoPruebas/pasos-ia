@@ -5,7 +5,8 @@ import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { AGENTE } from '#agente/agente';
-import { CARPETA, Cambio, Paso, Plan, anunciado, bloqueos, dentro } from './nucleo';
+import type { Cambio, Paso, Plan } from './nucleo.ts';
+import { CARPETA, anunciado, bloqueos, dentro } from './nucleo.ts';
 
 export type Lado = 'antes' | 'despues';
 interface Ficha { archivo: string; existe: boolean; /** Demasiado grande para copiarlo: solo se sabe si cambió. */ sello?: string }

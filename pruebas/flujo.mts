@@ -10,6 +10,8 @@ import { diferencias } from '../src/diferencias.ts';
 import { exportar } from '../src/exportar.ts';
 import { anotarPrueba, anunciado, atendido, guardarPlan, ordenar, leerPlan, reiniciar, sesionDelPaso, sinRecoger } from '../src/nucleo.ts';
 import { deshacerCambio, editar, verUltimoCambio } from '../src/edicion.ts';
+import { archivarActual, crearManual, leerPasos } from '../src/manual.ts';
+import { leerHistorial } from '../src/historial.ts';
 import { proponer, resolverPropuesta, verPropuesta } from '../src/propuesta.ts';
 
 const dist = path.join(import.meta.dirname, '..', 'salida', AGENTE.paquete, 'dist');
@@ -50,14 +52,22 @@ function sesion(id: string) {
   readline.createInterface({ input: srv.stdout! }).on('line', l => { const m = JSON.parse(l); pend.get(m.id)?.(m); });
   const mandar = (m: object) => srv.stdin!.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n');
   const rpc = (method: string, params?: object) => new Promise<any>(ok => { pend.set(++n, ok); mandar({ id: n, method, params }); });
+  const llamar = async (name: string, args: object = {}) => {
+    const h = await hook(id, AGENTE.herramienta(name), { ...args, _sesion: 'falsa' });
+    const r = (await rpc('tools/call', { name, arguments: h.updatedInput })).result;
+    return { t: r.content[0].text as string, e: r.isError as boolean };
+  };
   return {
     rpc, cancelar: () => mandar({ method: 'notifications/cancelled', params: { requestId: n } }),
     /** Como el agente: pasa por el hook y llama con los argumentos que este devuelve. */
-    usar: async (name: string, args: object = {}) => {
-      const h = await hook(id, AGENTE.herramienta(name), { ...args, _sesion: 'falsa' });
-      const r = (await rpc('tools/call', { name, arguments: h.updatedInput })).result;
-      return { t: r.content[0].text as string, e: r.isError as boolean };
+    usar: async (name: string, args: any = {}): Promise<{ t: string; e: boolean }> => {
+      if (name === 'presentar_plan' && args.pasos?.length === 1 && !('motivo_un_paso' in args)) {
+        await llamar(name, args);
+        args = { ...args, motivo_un_paso: 'es pequeño' };
+      }
+      return llamar(name, args);
     },
+    llamar,
     puede: async (tool = 'Edit', input: object = edita(path.join(raiz, 'src/a.ts'))) => {
       // Aquí solo importa si la sesión tiene un paso; los archivos no anunciados se prueban aparte.
       const h = await hook(id, tool, input);
@@ -105,6 +115,28 @@ try {
   // Mismo archivo escrito de tres formas, sin orden entre los pasos
   assert.match(await mal([def('a', [], ['src/x.ts']), def('b', [], ['./src/X.ts']), def('c', [], ['src\\x.ts'])]), /"a" y "b"[^]*"a" y "c"[^]*"b" y "c"/);
   assert.equal(leerPlan(raiz), undefined, 'un plan rechazado no se guarda');
+
+  // Los criterios van también en la herramienta. 1024: lo máximo que admiten algunos modelos.
+  const { tools } = (await A.rpc('tools/list')).result, deCrear = tools.find((t: any) => t.name === 'presentar_plan').description;
+  assert.match(deCrear, /varios pasos[^]*buscaminas/);
+  for (const t of tools) assert.ok(t.description.length <= 1024, t.name + ': ' + t.description.length);
+  // Un solo paso: se devuelve siempre la primera vez, aunque ya traiga el motivo, y después lo exige
+  {
+    const S = sesion('S1'), uno = { titulo: 'buscaminas', contexto: 'c', pasos: [def('todo')] }, motivo_un_paso = 'solo cambia un color';
+    assert.match((await S.llamar('presentar_plan', { ...uno, motivo_un_paso })).t, /NO se ha mostrado[^]*Divídelo/);
+    assert.equal((await S.llamar('presentar_plan', uno)).e, true, 'sin motivo sigue sin valer');
+    assert.equal((await S.llamar('presentar_plan', { ...uno, motivo_un_paso: ' ' })).e, true);
+    assert.equal(leerPlan(raiz), undefined);
+    assert.equal((await S.llamar('presentar_plan', { ...uno, motivo_un_paso })).e, false);
+    assert.equal(plan().unPaso, motivo_un_paso);
+    assert.match(exportar(plan()), /Por qué es un solo paso:\*\* solo cambia un color/);
+    orden('todo', 'cambios', { comentario: 'divídelo' });
+    assert.match((await S.llamar('solicitar_aprobacion', { id: 'todo' })).t, /CAMBIOS PEDIDOS[^]*divídelo[^]*presentar_plan/);
+    assert.equal((await S.llamar('presentar_plan', { ...uno, pasos: [def('p1'), def('p2', ['p1'])] })).e, false, 'dividido, entra a la primera');
+    assert.equal(plan().unPaso, undefined);
+    assert.equal((await S.llamar('presentar_plan', { ...uno, motivo_un_paso })).e, true, 'otro plan de un paso se vuelve a pensar');
+    fs.rmSync(path.join(raiz, AGENTE.carpeta, 'plan.json'));
+  }
   // Con orden, aunque sea indirecto, sí se permite
   assert.match(await mal([def('a', [], ['x.ts']), def('b', ['a']), def('c', ['b'], ['x.ts'])]), /Plan mostrado/);
 
@@ -787,6 +819,81 @@ try {
     assert.match((await K.usar('leer_entrega', { id: 'k3' })).t, /CRÍTICO: cobra dos veces[^]*Mira primero ese riesgo/);
     orden('k3', 'aprobar');
     await fin;
+  }
+  // Plan que escribe el usuario
+  {
+    const M = sesion('MA'), N = sesion('MB'), lista = '1. Tablero y minas\n\n- [ ] Descubrir  casillas\n* Banderas\n  2) Banderas\r\n';
+    assert.deepEqual(leerPasos(lista), ['Tablero y minas', 'Descubrir casillas', 'Banderas', 'Banderas']);
+    assert.deepEqual(leerPasos('3 en raya\n-1 vida\n2.5 puntos'), ['3 en raya', '-1 vida', '2.5 puntos'], 'no confunde un número con una lista');
+    const escrito = { titulo: ' Buscaminas ', contexto: 'sin librerías', pasos: lista, seguidos: true }, visto = plan().id;
+    assert.throws(() => crearManual(raiz, { ...escrito, titulo: ' ' }, visto), /qué quieres/);
+    assert.throws(() => crearManual(raiz, { ...escrito, pasos: '\n - \n' }, 'x'), /ha cambiado|al menos un paso/);
+    assert.throws(() => crearManual(raiz, { ...escrito, pasos: 'x\n'.repeat(51) }, visto), /máximo es 50/);
+    assert.throws(() => crearManual(raiz, escrito, 'otro'), /ha cambiado/);
+    assert.equal(plan().id, visto, 'si falla, sigue el plan que había');
+    crearManual(raiz, escrito, visto);
+    assert.ok(leerHistorial(raiz).some(a => a.plan.id === visto));
+    assert.deepEqual([plan().titulo, plan().manual, plan().pasos.map(p => [p.id, p.depende_de, p.porCompletar])],
+      ['Buscaminas', true, [['tablero-y-minas', [], true], ['descubrir-casillas', ['tablero-y-minas'], true], ['banderas', ['descubrir-casillas'], true], ['banderas-2', ['banderas'], true]]]);
+    assert.equal(await M.puede(), false, 'un plan sin aprobar no da permiso para editar');
+    assert.equal(atendido(raiz, plan()), false);
+    // Sin completar solo lo puede hacer el usuario, y no hace falta el agente
+    assert.equal(orden('tablero-y-minas', 'aceptar', { ejecutor: 'agente' }), false);
+    assert.equal(orden('tablero-y-minas', 'aceptar', { ejecutor: 'sesion' }), false);
+    assert.equal(orden('tablero-y-minas', 'aceptar', { ejecutor: 'humano' }), true);
+    assert.equal(orden('tablero-y-minas', 'terminar', { comentario: 'hecho a mano' }), true);
+    // La descripción se puede dejar en blanco, pero el título no
+    const mio = (e: object) => editar(raiz, { plan: plan().id, revisiones: Object.fromEntries(plan().pasos.map(p => [p.id, p.revision])), ...e } as any);
+    const vacio = { titulo: 'Interfaz', descripcion: '', comprobacion: '', archivos: [] };
+    mio({ tipo: 'modificar', id: 'banderas-2', datos: vacio, depende_de: ['descubrir-casillas'] });
+    assert.throws(() => mio({ tipo: 'modificar', id: 'banderas-2', datos: { ...vacio, titulo: '' }, depende_de: [] }), /necesita un título/);
+    mio({ tipo: 'anadir', datos: { ...vacio, titulo: 'Sobra' }, depende_de: ['banderas'], antes_de: [] });
+    mio({ tipo: 'quitar', id: 'sobra' });
+    // El agente no lo sustituye
+    const otro = { titulo: 'mejor', contexto: 'c', pasos: [def('x'), def('y')] };
+    assert.match((await M.usar('presentar_plan', otro)).t, /lo ha creado el usuario[^]*continuar_plan[^]*Archivar el plan actual/);
+    assert.equal(plan().titulo, 'Buscaminas');
+    const c = (await M.usar('continuar_plan')).t;
+    assert.match(c, /sin librerías[^]*no añadas, quites, juntes[^]*INCOMPLETO[^]*sin todos sus datos: descubrir-casillas, banderas, banderas-2/);
+    assert.equal(atendido(raiz, plan()), true);
+    assert.equal((await M.usar('solicitar_aprobacion', { id: 'descubrir-casillas' })).e, true, 'antes hay que completarlo');
+    // Completa, pero no cambia el reparto
+    const datos = (a: string) => ({ descripcion: 'd', comprobacion: 'c', archivos: [a] });
+    for (const x of [{ titulo: 'Otro' }, { depende_de: [] }]) assert.match((await M.usar('revisar_paso', { id: 'banderas', ...datos('b.ts'), ...x })).t, /No se ha cambiado nada/);
+    assert.equal(paso('banderas').descripcion, '');
+    assert.match((await M.usar('revisar_paso', { id: 'descubrir-casillas', comprobacion: 'c', archivos: ['a.ts'] })).t, /descubrir-casillas, banderas, banderas-2/, 'sin descripción sigue incompleto');
+    assert.match((await M.usar('revisar_paso', { id: 'descubrir-casillas', ...datos('a.ts'), titulo: 'Descubrir casillas', depende_de: [{ id: 'tablero-y-minas', motivo: 'usa el tablero' }] })).t, /sin todos sus datos: banderas, banderas-2/);
+    await M.usar('revisar_paso', { id: 'banderas', ...datos('juego.ts') });
+    // Dos pasos a la vez sobre el mismo archivo: el orden es del usuario, así que solo avisa
+    assert.match((await M.usar('revisar_paso', { id: 'banderas-2', ...datos('juego.ts') })).t, /^Paso revisado[^]*tocan los mismos archivos[^]*juego\.ts[^]*Díselo al usuario[^]*disponibles: descubrir-casillas/);
+    assert.ok(plan().pasos.every(p => p.estado === 'hecho' || !p.porCompletar));
+    // A partir de aquí funciona como cualquier otro plan
+    const s = M.usar('solicitar_aprobacion', { id: 'descubrir-casillas' });
+    await espera(900);
+    orden('descubrir-casillas', 'aceptar', { ejecutor: 'agente' });
+    assert.match((await s).t, /APROBADO/);
+    assert.equal(await M.puede(), true);
+    // Al pedirle cambios sí puede tocar el paso, pero el reparto lo sigue haciendo el usuario
+    await M.usar('completar_paso', { id: 'descubrir-casillas', resumen: 'r', resultado: 'ok' });
+    orden('banderas', 'cambios', { comentario: 'cámbiale el nombre' });
+    assert.match((await M.usar('solicitar_aprobacion', { id: 'banderas' })).t, /CAMBIOS PEDIDOS[^]*en el diagrama/);
+    assert.equal((await M.usar('revisar_paso', { id: 'banderas', titulo: 'Marcas' })).e, false);
+    assert.equal(paso('banderas').titulo, 'Marcas');
+    // Archivar: no con trabajo delegado en marcha. Después el agente ya puede presentar otro
+    orden('banderas', 'aceptar', { ejecutor: 'humano' });
+    assert.throws(() => archivarActual(raiz, plan().id), /delegados en marcha: Marcas/);
+    orden('banderas', 'reasignar');
+    const id = plan().id;
+    archivarActual(raiz, id);
+    assert.equal(leerPlan(raiz), undefined);
+    assert.equal(leerHistorial(raiz)[0].plan.manual, true);
+    assert.equal(await M.puede(), false);
+    assert.equal((await N.usar('presentar_plan', otro)).e, false);
+    // Sin conexiones, y terminado: entonces sí se puede reemplazar
+    crearManual(raiz, { titulo: 'Suelto', pasos: 'uno\ndos', seguidos: false }, plan().id);
+    assert.deepEqual(plan().pasos.map(p => p.depende_de), [[], []]);
+    for (const p of plan().pasos) orden(p.id, 'omitir');
+    assert.equal((await N.usar('presentar_plan', otro)).e, false);
   }
   console.log('OK: servidores y hook de ' + AGENTE.producto);
 } finally {

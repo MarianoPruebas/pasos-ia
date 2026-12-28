@@ -1,8 +1,9 @@
 // Planes anteriores del proyecto. Sus copias de archivos siguen en CARPETA/copias mientras estén aquí.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { CARPETA, Plan, conCerrojo, enMarcha, esDeHumano, guardarPlan, leerPlan, reiniciar, terminado } from './nucleo';
-import { huella, limpiarCopias } from './copias';
+import type { Plan } from './nucleo.ts';
+import { CARPETA, conCerrojo, enMarcha, esDeHumano, guardarPlan, leerPlan, reiniciar, terminado } from './nucleo.ts';
+import { huella, limpiarCopias } from './copias.ts';
 
 export interface Archivado { cuando: string; plan: Plan }
 

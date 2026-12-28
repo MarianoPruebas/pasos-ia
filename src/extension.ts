@@ -8,6 +8,7 @@ import { Archivado, borrarArchivado, leerArchivado, leerHistorial, retomar } fro
 import { hacerCommit, hayGit, prepararCommit } from './commit';
 import { ejecutar } from './comprobar';
 import { exportar } from './exportar';
+import { PlanEscrito, archivarActual, crearManual } from './manual';
 import { Edicion, deshacerCambio, editar, verUltimoCambio } from './edicion';
 import { Gesto, proponer, resolverPropuesta, verPropuesta } from './propuesta';
 import { AGENTE } from '#agente/agente';
@@ -22,7 +23,7 @@ const CADA_MS = 6 * 3600_000;
 const esArchivo = (abs?: string) => !!abs && !!fs.statSync(abs, { throwIfNoEntry: false })?.isFile();
 
 /** Icono y texto de un paso en la vista lateral. Usa los mismos nombres que el diagrama (media/panel.js). */
-function resumir(p: Paso & { sinAtender?: boolean }, bloqueado: boolean): [icono: string, texto: string, color?: string] {
+function resumir(p: Paso & { sinAtender?: boolean; sinCompletar?: boolean }, bloqueado: boolean): [icono: string, texto: string, color?: string] {
   if (p.sinAtender) return ['debug-continue', `Falta que ${AGENTE.nombre} continúe`, 'charts.yellow'];
   switch (p.estado) {
     case 'hecho': return ['check', 'Hecho', 'charts.green'];
@@ -36,6 +37,7 @@ function resumir(p: Paso & { sinAtender?: boolean }, bloqueado: boolean): [icono
       return esDeHumano(p) ? ['person', 'Te toca a ti', 'charts.yellow'] : ['sync', 'En desarrollo', 'charts.blue'];
   }
   if (bloqueado) return ['lock', 'Bloqueado'];
+  if (p.sinCompletar) return ['edit', 'Sin completar'];
   return p.esperando ? ['bell-dot', 'Espera tu aprobación', 'charts.yellow'] : ['circle-large-outline', 'Listo para revisar', 'charts.yellow'];
 }
 
@@ -102,6 +104,8 @@ export function activate(ctx: vscode.ExtensionContext) {
   let elegir: string | undefined;
   /** Respuesta para el formulario de edición del diagrama. */
   let respuesta: { n: number; error?: string } | undefined;
+  /** El diagrama debe mostrar el formulario para crear un plan. */
+  let crear = false;
   /** Plan del historial que muestra el diagrama en lugar del actual. */
   let viendo: string | undefined;
   /** La comprobación en marcha. Van de una en una, para que no se estorben. */
@@ -136,12 +140,12 @@ export function activate(ctx: vscode.ExtensionContext) {
   /** Un plan del historial se muestra igual, pero en él no se decide nada. */
   function mostrar(r: string, plan: Plan, archivado = false) {
     const parados = archivado ? new Set<string>() : sinAtender(r, plan), alPulsar = !archivado && ajustes().get<boolean>('abrirSesionAlPulsar', true);
-    return { ...plan, ultimoCambio: undefined, cambioPlan: archivado ? undefined : verUltimoCambio(plan), propuesta: undefined, nuevoOrden: archivado ? undefined : verPropuesta(r, plan), pasos: plan.pasos.map(p => {
+    return { ...plan, atendido: !archivado && !!plan.manual && atendido(r, plan), ultimoCambio: undefined, cambioPlan: archivado ? undefined : verUltimoCambio(plan), propuesta: undefined, nuevoOrden: archivado ? undefined : verPropuesta(r, plan), pasos: plan.pasos.map(p => {
         const faltan = bloqueos(plan, p);
         const suya = sesionDelPaso(plan, p), enTerminal = !!suya && !!plan.terminales?.includes(suya.sesion);
         const decidible = !archivado && p.estado === 'pendiente' && !faltan.length;
         return {
-          ...p, sinAtender: parados.has(p.id), faltan, decidible, editable: !archivado && p.estado === 'pendiente', deHumano: esDeHumano(p),
+          ...p, sinCompletar: !!plan.manual && !!p.porCompletar && p.estado === 'pendiente', sinAtender: parados.has(p.id), faltan, decidible, editable: !archivado && p.estado === 'pendiente', deHumano: esDeHumano(p),
           conSesion: !!suya, enTerminal, abreSesion: alPulsar && !!suya?.viva && !enTerminal,
           abribles: p.archivos.map(a => esArchivo(dentro(r, a))),
           // Dos trabajos a la vez sobre el mismo archivo se pisarían.
@@ -418,6 +422,28 @@ export function activate(ctx: vscode.ExtensionContext) {
     }
   }
 
+  /** Crea el plan que ha escrito el usuario. El que hubiera pasa al historial. */
+  async function crearPlan(e: PlanEscrito, n: number) {
+    const r = raiz();
+    if (!r) return;
+    try {
+      const hoy = leerPlan(r), aMedias = hoy?.pasos.filter(enMarcha) ?? [];
+      if (hoy && !hoy.pasos.every(terminado) && await vscode.window.showWarningMessage(`¿Sustituir "${hoy.titulo}" por tu plan?`, {
+        modal: true, detail: [aMedias.length ? `${AGENTE.nombre} dejará de trabajar en: ${aMedias.map(p => p.titulo).join(', ')}.` : '', 'El plan actual no está terminado. Pasará al historial, y podrás retomarlo. Los archivos del proyecto no cambian.'].filter(Boolean).join('\n\n'),
+      }, 'Sustituir') !== 'Sustituir') throw new Error('No se ha creado: sigue el plan que había.');
+      planVisto = crearManual(r, e, hoy?.id).id;
+      respuesta = { n };
+    } catch (x) { respuesta = { n, error: (x as Error).message }; }
+    abrir();
+  }
+  async function archivarPlan(r: string) {
+    const hoy = leerPlan(r), aMedias = hoy?.pasos.filter(enMarcha) ?? [];
+    if (!hoy) throw new Error('no hay ningún plan que archivar.');
+    if (await vscode.window.showWarningMessage(`¿Archivar "${hoy.titulo}"?`, { modal: true, detail: [
+      aMedias.length ? `${AGENTE.nombre} dejará de trabajar en: ${aMedias.map(p => p.titulo).join(', ')}.` : '', 'Pasará a «Planes anteriores». Los archivos del proyecto no cambian.',
+    ].filter(Boolean).join('\n\n') }, 'Archivar') === 'Archivar') archivarActual(r, hoy.id);
+  }
+
   /** Pone o quita la marca de crítico. El motivo es opcional. */
   async function marcarPaso(id: string) {
     const { plan, paso } = pasoActual(id), critico = !paso.critico;
@@ -558,6 +584,8 @@ export function activate(ctx: vscode.ExtensionContext) {
       if (m.tipo === 'mover') void intentar(() => moverPasos(m.plan, m.gesto));
       if (m.tipo === 'revertirCambio') void intentar(() => revertirCambio(m.plan, m.cuando));
       if (m.tipo === 'propuesta') void intentar(() => decidirPropuesta(m.plan, m.n, m.accion));
+      if (m.tipo === 'crearPlan') void intentar(() => crearPlan(m.escrito, m.n));
+      if (m.tipo === 'completar') void intentar(() => abrirAgente(CONTINUAR, 'para que complete tu plan'));
       if (m.tipo === 'continuar') void intentar(() => abrirAgente(CONTINUAR, 'para que continúe el plan'));
       if (m.tipo === 'abrirSesion') void intentar(() => abrirSesion(m.id));
       if (m.tipo === 'verSesion') void intentar(() => verSesion(m.id, m.sola === true, m.opinion === true));
@@ -627,8 +655,9 @@ export function activate(ctx: vscode.ExtensionContext) {
     const inicial = anterior === '';
     anterior = json;
     if (panel && panelListo) {
-      void panel.webview.postMessage({ ...paraPanel(v), elegir, respuesta, prefs: ctx.globalState.get('vista'), comando: ajustes().get<string>('comandoComprobacion', '').trim() });
+      void panel.webview.postMessage({ ...paraPanel(v), elegir, respuesta, crear, prefs: ctx.globalState.get('vista'), comando: ajustes().get<string>('comandoComprobacion', '').trim() });
       elegir = respuesta = undefined;
+      crear = false;
     }
     cambiaLista.fire();
     lista.description = v.plan ? `${v.plan.pasos.filter(terminado).length} de ${v.plan.pasos.length}` : undefined;
@@ -710,6 +739,12 @@ export function activate(ctx: vscode.ExtensionContext) {
   const deLista = (x: unknown) => typeof x === 'string' ? x : (x as Archivado).plan.id;
   comando(`${AGENTE.prefijo}.exportar`, (_, x) => exportarPlan(x === undefined ? undefined : deLista(x)));
   comando(`${AGENTE.prefijo}.reglas`, abrirReglas);
+  comando(`${AGENTE.prefijo}.crear`, r => {
+    if (!estaActivo(r)) throw new Error('no está activado en este proyecto. Actívalo antes de crear un plan.');
+    crear = true;
+    abrir();
+  });
+  comando(`${AGENTE.prefijo}.archivar`, archivarPlan);
   comando(`${AGENTE.prefijo}.verPlan`, (_, x) => abrir(undefined, deLista(x)));
   comando(`${AGENTE.prefijo}.retomarPlan`, (_, x) => retomarPlan(deLista(x)));
   comando(`${AGENTE.prefijo}.borrarPlan`, (_, x) => borrarPlan(deLista(x)));
@@ -839,5 +874,5 @@ export function activate(ctx: vscode.ExtensionContext) {
   const reloj = setInterval(refrescar, 500);
   ctx.subscriptions.push({ dispose: () => { clearInterval(reloj); probando?.parar(); salida?.dispose(); } });
 
-  return { agente: AGENTE, puntosDe, informe, planes: () => planesLista().map(a => [a.plan.id, a.plan.titulo]), paraPanel: () => paraPanel(vista()), vista, mandar, commitPaso, pararPrueba: () => probando?.parar(), editarPlan, marcarPaso, moverPasos, decidirPropuesta, revertirCambio, abrirSesion, verSesion, verHallazgo, abrirFragmento, abrirArchivoPaso, verCambio, verCambios, deshacer, recuperar, verGuia, buscarSiToca, lista: () => pasosLista().map(p => [p.titulo, resumir(p, p.faltan.length > 0)[1]]), panelAbierto: () => !!panel };
+  return { agente: AGENTE, puntosDe, informe, planes: () => planesLista().map(a => [a.plan.id, a.plan.titulo]), paraPanel: () => paraPanel(vista()), vista, mandar, crearPlan, commitPaso, pararPrueba: () => probando?.parar(), editarPlan, marcarPaso, moverPasos, decidirPropuesta, revertirCambio, abrirSesion, verSesion, verHallazgo, abrirFragmento, abrirArchivoPaso, verCambio, verCambios, deshacer, recuperar, verGuia, buscarSiToca, lista: () => pasosLista().map(p => [p.titulo, resumir(p, p.faltan.length > 0)[1]]), panelAbierto: () => !!panel };
 }

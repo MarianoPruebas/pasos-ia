@@ -207,7 +207,12 @@ exports.run = async () => {
       const pend = new Map();
       require('node:readline').createInterface({ input: cp.stdout }).on('line', l => { const m = JSON.parse(l); pend.get(m.id)?.(m.result.content[0].text); });
       let n = 0;
-      const usar = (sesion, name, args = {}) => new Promise(ok => { pend.set(++n, ok); cp.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: n, method: 'tools/call', params: { name, arguments: { ...args, _sesion: sesion } } }) + '\n'); });
+      const llamar = (sesion, name, args) => new Promise(ok => { pend.set(++n, ok); cp.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: n, method: 'tools/call', params: { name, arguments: { ...args, _sesion: sesion } } }) + '\n'); });
+      const usar = async (sesion, name, args = {}) => {
+        if (name !== 'presentar_plan' || args.pasos.length > 1) return llamar(sesion, name, args);
+        await llamar(sesion, name, args); // un plan de un solo paso se devuelve la primera vez
+        return llamar(sesion, name, { ...args, motivo_un_paso: 'es pequeño' });
+      };
       const def = (id, dep = []) => ({ id, titulo: id, descripcion: 'desc ' + id, comprobacion: 'c', archivos: [id + '.ts'], depende_de: dep.map(d => ({ id: d, motivo: 'm' })) });
       const decide = (id, accion, x = {}) => api.mandar({ plan: api.vista().plan.id, id, revision: de(id).revision, accion, ...x });
       const hasta = async f => { for (let i = 0; i < 60 && !f(); i++) await espera(100); assert.ok(f()); };
@@ -654,6 +659,32 @@ exports.run = async () => {
         fs.writeFileSync(abs(conf), JSON.stringify(aj));
       }
       globalThis.fetch = fetchReal;
+    }
+
+    { // Plan escrito por el usuario
+      const w = vscode.window.showWarningMessage, dichos = [], contesta = x => { vscode.window.showWarningMessage = async (t, o) => { dichos.push(t + ' ' + o.detail); return x; }; };
+      const antes = api.vista().plan?.id, escrito = { titulo: 'A mano', contexto: '', pasos: 'Primero\nSegundo', seguidos: true };
+      await orden('crear');
+      assert.equal(api.panelAbierto(), true);
+      if (antes) {
+        contesta(undefined);
+        const sinTerminar = api.vista().plan.pasos.some(p => p.estado !== 'hecho' && p.estado !== 'omitido');
+        if (sinTerminar) { await api.crearPlan(escrito, 1); assert.equal(api.vista().plan.id, antes, 'cancelar no cambia el plan'); assert.match(dichos[0], /Sustituir[^]*historial/); }
+      }
+      contesta('Sustituir');
+      await api.crearPlan(escrito, 2);
+      assert.deepEqual(api.vista().plan.pasos.map(p => [p.titulo, p.sinCompletar]), [['Primero', true], ['Segundo', true]]);
+      assert.equal(api.vista().plan.atendido, false);
+      assert.deepEqual(api.lista(), [['Primero', 'Sin completar'], ['Segundo', 'Bloqueado']]);
+      dichos.length = 0; contesta(undefined);
+      await orden('archivar');
+      assert.match(dichos[0], /Archivar "A mano"/);
+      assert.equal(api.vista().plan.titulo, 'A mano');
+      contesta('Archivar');
+      await orden('archivar');
+      assert.equal(api.vista().plan, undefined);
+      assert.equal(api.planes()[0][1], 'A mano');
+      vscode.window.showWarningMessage = w;
     }
 
     await orden('pausa');

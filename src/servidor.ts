@@ -58,7 +58,7 @@ const HERRAMIENTAS = [
   },
   {
     name: 'presentar_plan',
-    description: 'Muestra al usuario el plan de desarrollo como un diagrama de pasos. Llámala antes de modificar nada. Reemplaza el plan anterior.',
+    description: 'Muestra al usuario el plan de desarrollo como un diagrama de pasos. Llámala antes de modificar nada. Reemplaza el plan anterior.\n\nDivide el trabajo en varios pasos. Cada uno tiene un solo resultado, se comprueba por sí mismo, deja el proyecto funcionando y se revisa de una vez. Una aplicación, un juego o una función completa son varios pasos, aunque quepan en un archivo: un buscaminas serían tablero y minas, descubrir casillas, banderas y final de la partida, e interfaz. No separes una función de sus pruebas. Un solo paso vale únicamente para un cambio pequeño.',
     inputSchema: objeto({
       titulo: texto,
       contexto: { ...texto, description: 'Objetivo, decisiones y convenciones que necesita saber quien haga un paso sin haber leído esta conversación' },
@@ -77,6 +77,7 @@ const HERRAMIENTAS = [
           critico: critico(false),
         }, ['id', 'titulo', 'descripcion', 'comprobacion', 'archivos', 'depende_de']),
       },
+      motivo_un_paso: { ...texto, description: 'Solo si una respuesta anterior te lo pidió: por qué no conviene dividir el trabajo, en una frase. El usuario la verá' },
     }, ['titulo', 'contexto', 'pasos']),
   },
   {
@@ -225,6 +226,8 @@ function siguiente(plan: Plan, sesion?: string): { t: string; esperar: boolean }
   const revisando = enRevision(plan, sesion);
   if (revisando) return { t: `"${revisando.id}" está entregado y falta su comprobación o la revisión del usuario. Llama a completar_paso con ese id para esperar su respuesta.${hechos}`, esperar: false };
   const guias = plan.pasos.filter(p => p.estado === 'preparando_guia').map(p => p.id);
+  const incompletos = plan.manual ? plan.pasos.filter(p => p.estado === 'pendiente' && p.porCompletar).map(p => p.id) : [];
+  if (!guias.length && incompletos.length) return { esperar: false, t: `El usuario ha escrito estos pasos sin todos sus datos: ${incompletos.join(', ')}. Investiga el proyecto y complétalos todos con revisar_paso (descripcion, comprobacion y archivos) antes de solicitar ninguna aprobación, para que vea el plan entero.${hechos}` };
   const libres = plan.pasos.filter(p => !bloqueos(plan, p).length
     && (p.estado === 'pendiente' || p.estado === 'cambios' || (p.estado === 'aceptado' && p.ejecutor === 'agente'))).map(p => p.id);
   if (guias.length || libres.length) {
@@ -300,6 +303,17 @@ function verReglas(): string {
 }
 const reglasDelProyecto = () => { const r = leerReglas(RAIZ); return r ? `# Reglas del usuario en este proyecto\n${r}` : ''; };
 
+/** Ya se le ha pedido a esta sesión que reconsidere un plan de un solo paso. */
+let unPasoAvisado = false;
+/** La primera vez se devuelve siempre: así el agente lo piensa con los criterios delante, y no basta con rellenar el motivo. */
+function leerUnPaso(a: Args, pasos: Paso[]): Pick<Plan, 'unPaso'> {
+  if (pasos.length > 1) return {};
+  const motivo = a.motivo_un_paso === undefined ? '' : cadena(a, 'motivo_un_paso');
+  if (unPasoAvisado && motivo) return { unPaso: motivo };
+  unPasoAvisado = true;
+  throw new Error(`El plan NO se ha mostrado, porque tiene un solo paso y el usuario no podría revisar el trabajo por partes. Divídelo en pasos con un solo resultado, que se comprueben por sí mismos y dejen el proyecto funcionando, y vuelve a llamar a presentar_plan. Que quepa en un archivo o que el usuario lo pidiera en una frase no es motivo para juntarlo. Si de verdad es un cambio pequeño, o el usuario pidió un solo paso, repite la llamada con "motivo_un_paso".`);
+}
+
 function presentar({ a, sesion }: Llamada): string {
   if (leerReglas(RAIZ) !== reglasVistas) {
     throw new Error(`El plan NO se ha mostrado, porque no conocías las reglas actuales del proyecto. Ajústalo si hace falta y vuelve a llamar a presentar_plan.\n\n${verReglas()}`);
@@ -317,6 +331,7 @@ function presentar({ a, sesion }: Llamada): string {
   }
   comprobarArchivos(pasos);
   const plan: Plan = {
+    ...leerUnPaso(a, pasos),
     id: randomUUID(), titulo: cadena(a, 'titulo'), autor: sesion, pasos,
     contexto: a.contexto === undefined ? undefined : cadena(a, 'contexto'),
   };
@@ -324,12 +339,16 @@ function presentar({ a, sesion }: Llamada): string {
   return conCerrojo(RAIZ, () => {
     const viejo = leerPlan(RAIZ);
     if (viejo) comprobarNovedades(viejo, sesion);
+    if (viejo?.manual && !viejo.pasos.every(terminado)) {
+      throw new Error(`No se puede reemplazar el plan: "${viejo.titulo}" lo ha creado el usuario y no está terminado. Si lo que pide forma parte de él, llama a continuar_plan. Si es otro desarrollo, pídele que ejecute "${AGENTE.producto}: Archivar el plan actual" y espera a que te confirme.`);
+    }
     const ajenos = viejo?.pasos.filter(p => enMarcha(p) && p.ejecutor && p.ejecutor !== 'agente') ?? [];
     if (ajenos.length) {
       throw new Error(`No se puede reemplazar el plan: otros están haciendo ${ajenos.map(p => p.id).join(', ')}. Si ya no es así, pide al usuario que pulse "Reasignar" en esos pasos.`);
     }
     if (viejo && !esBorrador(viejo, plan)) archivar(RAIZ, viejo);
     guardarPlan(RAIZ, plan);
+    unPasoAvisado = false;
     podar(RAIZ, plan.id);
     return `Plan mostrado al usuario. ${siguiente(plan, sesion).t}`;
   });
@@ -344,7 +363,7 @@ const describir = (p: Paso) => [
   p.comprobacion ? `Cómo se comprueba: ${p.comprobacion}` : '', p.comando ? `Comando de comprobación: ${p.comando}` : '',
   p.manual ? `El usuario mirará: ${p.manual.map(m => m.texto).join('; ')}` : '', p.archivos.length ? `Archivos: ${p.archivos.join(', ')}` : '',
   p.depende_de.length ? `Depende de: ${p.depende_de.join(', ')}` : '', p.resumen ? `Resultado: ${p.resumen}` : '',
-  p.estado === 'pendiente' && p.porCompletar ? 'INCOMPLETO: complétalo con revisar_paso (comprobacion y archivos) antes de solicitar su aprobación.' : '',
+  p.estado === 'pendiente' && p.porCompletar ? 'INCOMPLETO: complétalo con revisar_paso (descripcion, comprobacion y archivos) antes de solicitar su aprobación.' : '',
 ].filter(Boolean).join('\n');
 
 const hayNovedades = (plan: Plan | undefined, sesion?: string): plan is Plan => !!plan?.ediciones?.length && plan.autor === sesion;
@@ -455,7 +474,7 @@ function resolver(plan: Plan, p: Paso, sesion?: string): string | undefined {
     case 'pendiente': return undefined;
     case 'hecho': return `HECHO: ${p.resumen}. ${sigue()}`;
     case 'omitido': return `OMITIDO. No hagas este paso. ${sigue()}`;
-    case 'cambios': return `CAMBIOS PEDIDOS por el usuario: ${p.comentario}\nAjusta el paso con revisar_paso y vuelve a solicitar la aprobación.`;
+    case 'cambios': return `CAMBIOS PEDIDOS por el usuario: ${p.comentario}\nAjusta el paso con revisar_paso y vuelve a solicitar la aprobación.${plan.manual ? ' Si pide dividirlo o añadir pasos, dile que lo haga en el diagrama: el reparto es suyo.' : plan.pasos.length === 1 ? ' Si pide dividirlo, llama a presentar_plan con los pasos nuevos.' : ''}`;
     case 'preparando_guia': return `GUÍA PEDIDA. El usuario hará "${p.titulo}" con tu ayuda. No edites archivos: lee lo que necesites y llama a entregar_guia con todo el código y las instrucciones.${indicaciones(p)}`;
   }
   if (p.ejecutor === 'sesion') return `DELEGADO en otra sesión de ${AGENTE.nombre}. No hagas este paso. ${sigue()}`;
@@ -488,7 +507,7 @@ async function solicitar({ a, sesion, cancelada }: Llamada): Promise<string> {
     if (r === undefined) {
       const faltan = bloqueos(plan, paso);
       if (faltan.length) throw new Error(`Antes deben terminar: ${faltan.join(', ')}. ${siguiente(plan, sesion).t}`);
-      if (paso.porCompletar) throw new Error(`El usuario ha escrito "${paso.id}" sin todos sus datos. Complétalo con revisar_paso (comprobacion y archivos), sin cambiar lo que pide, y vuelve a solicitar su aprobación.`);
+      if (paso.porCompletar) throw new Error(`El usuario ha escrito "${paso.id}" sin todos sus datos. Complétalo con revisar_paso (descripcion, comprobacion y archivos), sin cambiar lo que pide, y vuelve a solicitar su aprobación.`);
       if (!paso.esperando) { paso.esperando = true; guardarPlan(RAIZ, plan); }
     }
     return { planId: plan.id, r };
@@ -523,6 +542,12 @@ const revisar = ({ a, sesion }: Llamada) => conCerrojo(RAIZ, () => {
   const { plan, paso } = buscar(cadena(a, 'id')), previos = structuredClone(plan.pasos);
   comprobarNovedades(plan, sesion);
   if (paso.estado !== 'pendiente' && paso.estado !== 'cambios') throw new Error(`No se puede revisar un paso en estado "${paso.estado}".`);
+  if (plan.manual && paso.estado === 'pendiente') {
+    const pide = a.depende_de === undefined ? paso.depende_de : leerDependencias(a).depende_de;
+    if ((a.titulo !== undefined && cadena(a, 'titulo') !== paso.titulo) || String([...pide].sort()) !== String([...paso.depende_de].sort())) {
+      throw new Error('No se ha cambiado nada: el plan lo ha creado el usuario, y tú no cambias sus títulos ni su orden. Repite la llamada sin "titulo" ni "depende_de". Si ves un problema en el reparto, explícaselo en el chat y que decida él.');
+    }
+  }
   if (a.titulo !== undefined) paso.titulo = cadena(a, 'titulo');
   if (a.descripcion !== undefined) paso.descripcion = cadena(a, 'descripcion');
   if (a.archivos !== undefined) paso.archivos = cadenas(a, 'archivos');
@@ -532,11 +557,16 @@ const revisar = ({ a, sesion }: Llamada) => conCerrojo(RAIZ, () => {
   leerCritico(paso, a);
   if (a.depende_de !== undefined) Object.assign(paso, leerDependencias(a));
   Object.assign(paso, leerSugerencia(a));
-  if (a.archivos !== undefined || a.depende_de !== undefined) comprobarArchivos(plan.pasos, previos);
-  if (paso.comprobacion && (paso.archivos.length || a.archivos !== undefined)) delete paso.porCompletar;
+  let juntos: string[] = [];
+  if (plan.manual) {
+    // El orden es del usuario: el agente no puede arreglarlo, solo avisar.
+    comprobarOrden(plan.pasos);
+    juntos = choques(RAIZ, plan.pasos, antecesores(plan.pasos)!).filter(c => c.p === paso || c.q === paso).map(c => `"${c.p.id}" y "${c.q.id}" (${c.archivos.join(', ')})`);
+  } else if (a.archivos !== undefined || a.depende_de !== undefined) comprobarArchivos(plan.pasos, previos);
+  if (paso.descripcion && paso.comprobacion && (paso.archivos.length || a.archivos !== undefined)) delete paso.porCompletar;
   reiniciar(paso);
   guardarPlan(RAIZ, plan);
-  return `Paso revisado.${respetado ? ' La marca de crítico no cambia, porque la ha decidido el usuario.' : ''} Vuelve a llamar a solicitar_aprobacion.`;
+  return `Paso revisado.${respetado ? ' La marca de crítico no cambia, porque la ha decidido el usuario.' : ''}${juntos.length ? ` Podrían hacerse a la vez y tocan los mismos archivos: ${juntos.join('; ')}. Díselo al usuario en el chat, por si quiere que uno espere al otro.` : ''} ${plan.manual ? siguiente(plan, sesion).t : 'Vuelve a llamar a solicitar_aprobacion.'}`;
 });
 
 /** Entrega el resultado. Si el usuario quiso revisarlo, espera a que lo apruebe o pida correcciones. */
@@ -712,6 +742,7 @@ const continuar = ({ sesion }: Llamada) => conCerrojo(RAIZ, () => {
   guardarPlan(RAIZ, plan);
   return [
     `# Plan: ${plan.titulo}`, plan.contexto ?? '', reglasDelProyecto(),
+    plan.manual ? 'Este plan lo ha creado el usuario. Completa los datos que falten y respeta lo que haya escrito, pero no añadas, quites, juntes, renombres ni reordenes pasos, ni presentes otro plan. Si el reparto tiene un problema, explícaselo en el chat y que decida él.' : '',
     ...plan.pasos.map(describir),
     `El proyecto puede haber cambiado desde que se hizo el plan: lee los archivos antes de continuar y, si un paso ya no encaja, ajústalo con revisar_paso.\n${siguiente(plan, sesion).t}`,
   ].filter(Boolean).join('\n\n');

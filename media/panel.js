@@ -11,7 +11,7 @@
     comprobando: ['giro', 'Comprobando'], fallo: ['cruz', 'La comprobación no salió bien'],
     revision: ['ojo', 'Espera tu revisión'], permiso: ['llave', 'Pide tocar otros archivos'],
     a_medias: ['reloj', 'Quedó a medias'], sin_empezar: ['circulo', 'Sin empezar'], sin_revisar: ['ojo', 'Quedó sin revisar'],
-    listo: ['circulo', 'Listo para revisar'], bloqueado: ['candado', 'Bloqueado'],
+    listo: ['circulo', 'Listo para revisar'], sin_completar: ['lapiz', 'Sin completar'], bloqueado: ['candado', 'Bloqueado'],
   };
   // Trazos sobre una cuadrícula de 16 × 16.
   const ICONOS = {
@@ -34,6 +34,8 @@
   let antesPorId = new Map();
   /** Formulario para editar el plan. Se conserva aunque el usuario mire otros pasos. */
   let edicion, numero = 0;
+  /** Plan que el usuario está escribiendo. */
+  let nuevo;
   /** Reorganización que el usuario ha dejado de mirar, con su estado: si llega la evaluación, vuelve a salir. */
   let ordenVisto, flechaDe, acabaDeArrastrar = false;
   const borradores = {}, elecciones = {};
@@ -51,6 +53,9 @@
   const porQueCritico = p => p.critico.motivo || 'lo marcaste tú';
   /** Los pasos críticos se revisan salvo que el usuario lo desmarque en ese paso. No cambia lo que prefiere en los demás. */
   const sinRevisar = {};
+  /** Quien está elegido para hacer el paso. A un agente no se le puede encargar uno sin completar. */
+  const soloTuyo = (p, valor) => p.sinCompletar && (valor === 'agente' || valor === 'sesion');
+  const quienDe = p => { const v = elecciones[claveDe(p)] ?? p.sugerido ?? 'agente'; return soloTuyo(p, v) ? 'humano' : v; };
   const quiereRevisar = p => p.critico ? !sinRevisar[claveDe(p)] : prefs.revisar;
   const situacion = p => datos.archivado ? (p.estado === 'hecho' || p.estado === 'omitido' ? p.estado : p.estado === 'revision' || p.estado === 'comprobando' ? 'sin_revisar'
     : p.estado === 'pendiente' || p.estado === 'cambios' ? 'sin_empezar' : 'a_medias') : situacionActual(p);
@@ -58,7 +63,7 @@
     : p.estado === 'en_desarrollo' && p.deHumano ? 'tuyo'
     : p.estado === 'en_desarrollo' && p.peticion ? 'permiso'
     : p.estado === 'revision' && fallida(p) ? 'fallo'
-    : p.estado !== 'pendiente' ? p.estado : p.faltan.length ? 'bloqueado' : p.esperando ? 'espera' : 'listo';
+    : p.estado !== 'pendiente' ? p.estado : p.faltan.length ? 'bloqueado' : p.esperando ? 'espera' : p.sinCompletar ? 'sin_completar' : 'listo';
 
   const fallida = p => !!p.prueba && p.prueba.estado !== 'bien';
 
@@ -276,6 +281,17 @@
   const PARADOS = ['espera', 'permiso', 'fallo', 'revision'];
   const ORDEN_TURNO = [...PARADOS, 'sin_atender', 'sin_abrir', 'tuyo', 'listo'];
   const pendientes = pasos => pasos.filter(p => ORDEN_TURNO.includes(situacion(p))).sort((a, b) => ORDEN_TURNO.indexOf(situacion(a)) - ORDEN_TURNO.indexOf(situacion(b)));
+  /** Aviso de que el plan del usuario tiene pasos sin completar. */
+  function porCompletar(plan) {
+    const n = datos.archivado || !plan.manual ? 0 : plan.pasos.filter(p => p.sinCompletar).length;
+    if (!n) return null;
+    const cuantos = `${n} ${n === 1 ? 'paso' : 'pasos'} sin completar`;
+    const d = el('div', { className: `turno${plan.atendido ? '' : ' pendiente'}` }, icono(plan.atendido ? 'giro' : 'lapiz'));
+    if (plan.atendido) d.append(el('span', { textContent: `${AGENTE} está completando tu plan: ${cuantos}.` }));
+    else d.append(el('span', {}, el('strong', { textContent: `Tu plan tiene ${cuantos}. ` }), 'Edítalos tú o reorganízalos antes, si quieres.'),
+      boton('principal', `Que los complete ${AGENTE}`, () => vscode.postMessage({ tipo: 'completar' }), 'ctl-completar'));
+    return d;
+  }
   function turno(pasos) {
     const mios = pendientes(pasos);
     const cuantos = (...s) => mios.filter(p => s.includes(situacion(p))).length;
@@ -416,7 +432,7 @@
     if (p.decidible) {
       if (p.choca.length) lista.push([`Comparte archivos con: ${p.choca.join(', ')}`]);
       lista.push(['Aceptar y que lo haga:']);
-      for (const [valor, texto] of OPCIONES) lista.push([texto, () => aceptar(plan, p, valor)]);
+      for (const [valor, texto] of OPCIONES) if (!soloTuyo(p, valor)) lista.push([texto, () => aceptar(plan, p, valor)]);
       if (comandoDe(p)) lista.push([`Al terminar se ejecutará: ${comandoDe(p)}`]);
       lista.push(['Otras opciones:'], ['Pedir cambios...', () => pedirCambios(p)],
         ['Omitir', () => mandar(plan, p, 'omitir')]);
@@ -519,9 +535,36 @@
     }, 'ed-guardar'), boton('secundario', 'Cancelar', () => { edicion = undefined; pintar(); }, 'ed-descartar'))));
   }
 
+  const contarPasos = t => t.split('\n').filter(l => l.trim()).length;
+  function empezarPlan() { nuevo = { n: ++numero, titulo: '', contexto: '', pasos: '', seguidos: true }; pintar(); document.getElementById('np-titulo')?.focus(); }
+  function formularioPlan() {
+    const x = nuevo, cuenta = el('small', { id: 'np-cuenta' });
+    const crear = boton('principal', 'Crear plan', () => { x.enviando = true; delete x.error; vscode.postMessage({ tipo: 'crearPlan', n: x.n, escrito: { titulo: x.titulo, contexto: x.contexto, pasos: x.pasos, seguidos: x.seguidos } }); poner(); }, 'np-crear');
+    const poner = () => {
+      const n = contarPasos(x.pasos);
+      cuenta.textContent = n === 1 ? '1 paso' : `${n} pasos`;
+      crear.disabled = !x.titulo.trim() || !n || !!x.enviando;
+    };
+    const campo = (clave, texto, filas, ayuda) => {
+      const c = el(filas ? 'textarea' : 'input', { id: `np-${clave}`, value: x[clave], placeholder: ayuda, ...(filas ? { rows: filas } : { type: 'text' }) });
+      c.oninput = () => { x[clave] = c.value; poner(); };
+      return [el('label', { htmlFor: c.id, textContent: texto }), c];
+    };
+    poner();
+    const d = el('div', { className: 'formulario plan-nuevo' }, el('h1', { textContent: 'Crear un plan a mano' }),
+      el('p', { className: 'texto', textContent: `Escribe solo los títulos. Después puedes completar cada paso tú o pedírselo a ${AGENTE}, que no cambiará tu reparto.` }),
+      ...campo('titulo', 'Qué quieres conseguir', 0, 'Por ejemplo: un buscaminas para el navegador'),
+      ...campo('pasos', 'Pasos, uno por línea', 8, 'Tablero y minas\nDescubrir casillas\nBanderas y final de la partida\nInterfaz'), cuenta,
+      el('label', { className: 'opcion' }, el('input', { type: 'checkbox', id: 'np-seguidos', checked: x.seguidos, onchange: e => { x.seguidos = e.target.checked; } }), el('span', { textContent: 'Cada paso espera al anterior' })),
+      ...campo('contexto', 'Qué debe saber quien lo haga (opcional)', 3, 'Tecnologías, decisiones ya tomadas, lo que no hay que tocar...'));
+    if (x.error) { const m = el('p', { className: 'choque', textContent: x.error }); m.setAttribute('role', 'alert'); d.append(m); }
+    d.append(el('div', { className: 'acciones' }, crear, boton('secundario', 'Cancelar', () => { nuevo = undefined; pintar(); }, 'np-cancelar')));
+    return d;
+  }
+
   const NOMBRES = { mover: 'Mover paso', modificar: 'Editar paso', anadir: 'Añadir un paso', dividir: 'Dividir en dos', unir: 'Unir pasos' };
   function formulario(plan) {
-    const e = edicion, listo = () => [e.datos, ...e.partes ?? []].every(t => !t || (t.titulo.trim() && t.descripcion.trim()));
+    const e = edicion, listo = () => [e.datos, ...e.partes ?? []].every(t => !t || (t.titulo.trim() && (plan.manual || t.descripcion.trim())));
     const guardar = boton('principal', e.enviando ? 'Guardando...' : 'Guardar', () => {
       const convertir = t => ({ ...t, archivos: t.archivos.split('\n') });
       const { tipo, id, depende_de, antes_de, seguidas, con } = e;
@@ -538,7 +581,7 @@
       c.oninput = () => { t[clave] = c.value; tocar(); };
       return [el('label', { htmlFor: c.id, textContent: texto }), c];
     };
-    const campos = (id, t) => [...campo(id, 'Título', t, 'titulo', 0), ...campo(id, 'Qué hay que hacer', t, 'descripcion', 4),
+    const campos = (id, t) => [...campo(id, 'Título', t, 'titulo', 0), ...campo(id, 'Qué hay que hacer', t, 'descripcion', 4, plan.manual ? `Si lo dejas en blanco, lo completa ${AGENTE}` : ''),
       ...campo(id, 'Cómo se comprueba', t, 'comprobacion', 2, `Si lo dejas en blanco, lo completa ${AGENTE}`),
       ...campo(id, 'Archivos, uno por línea', t, 'archivos', 3, `Si lo dejas en blanco, los completa ${AGENTE}`)];
     const casillas = (id, texto, clave, pasos) => pasos.length ? el('fieldset', { className: 'casillas' }, el('legend', { textContent: texto }), ...pasos.map(p => el('label', { className: 'opcion' },
@@ -765,7 +808,7 @@
       ? el('p', { className: 'texto', textContent: `Antes tendrías que deshacer lo que se apoya en este paso: ${p.seApoyan.join(', ')}.` })
       : el('div', {}, el('p', { className: 'texto', textContent: 'Devuelve los archivos a como estaban antes del paso. Verás la lista antes de confirmar.' }),
         el('div', { className: 'acciones' }, boton('secundario', 'Deshacer paso...', () => pedirAExtension('deshacer', p)))));
-    if (p.porCompletar && p.estado === 'pendiente') d.append(el('p', { className: 'choque', textContent: `Faltan la comprobación o los archivos. ${AGENTE} los completará cuando le toque este paso.` }));
+    if (p.porCompletar && p.estado === 'pendiente') d.append(el('p', { className: 'choque', textContent: p.sinCompletar ? `Falta ${[p.descripcion ? '' : 'qué hay que hacer', p.comprobacion ? '' : 'cómo se comprueba', p.archivos.length ? '' : 'qué archivos toca'].filter(Boolean).join(', ')}. Edita el paso o pide a ${AGENTE} que complete el plan. Hasta entonces solo puedes hacerlo tú.` : `Faltan la comprobación o los archivos. ${AGENTE} los completará cuando le toque este paso.` }));
     if (p.editable) d.append(el('h3', { textContent: 'Cambiar el plan' }), el('div', { className: 'acciones ediciones' }, ...edicionesDe(plan, p).map(([texto, accion]) => boton('secundario', texto, accion))));
     if (edicionActual()?.tocada) d.prepend(edicionPendiente());
     const pie = decision(plan, p);
@@ -823,10 +866,10 @@
       const ayuda = el('small', {});
       const quien = el('fieldset', { className: 'quienes' }, el('legend', { textContent: '¿Quién lo hace?' }));
       for (const [valor, nombreOpcion, texto] of OPCIONES) {
-        const marcado = valor === (elecciones[clave] ?? p.sugerido ?? 'agente');
+        const marcado = valor === quienDe(p);
         if (marcado) ayuda.textContent = texto;
         quien.append(el('label', { className: 'opcion', title: texto },
-          el('input', { type: 'radio', name: 'quien', id: `quien-${valor}`, value: valor, checked: marcado, onchange: () => { elecciones[clave] = valor; ayuda.textContent = texto; mostrar(); } }),
+          el('input', { type: 'radio', name: 'quien', id: `quien-${valor}`, value: valor, checked: marcado, disabled: soloTuyo(p, valor), onchange: () => { elecciones[clave] = valor; ayuda.textContent = texto; mostrar(); } }),
           icono(valor), el('span', { textContent: nombreOpcion })));
       }
       const ind = el('textarea', { id: 'indicaciones', rows: 2, placeholder: 'Indicaciones para este paso (opcional)', value: borradores[clave + '/i'] ?? '' });
@@ -834,7 +877,7 @@
       ind.oninput = () => { borradores[clave + '/i'] = ind.value; };
       const rev = el('label', { className: 'opcion', title: `Si lo desmarcas, ${AGENTE} da el paso por hecho y sigue con el siguiente` },
         el('input', { type: 'checkbox', id: 'revisar', checked: quiereRevisar(p), onchange: e => { if (p.critico) sinRevisar[clave] = !e.target.checked; else guardarPrefs({ revisar: e.target.checked }); } }), el('span', { textContent: 'Revisar el resultado al terminar' }));
-      const x = pruebaDe(p), si = boton('principal', 'Aceptar paso', () => aceptar(plan, p, elecciones[clave] ?? p.sugerido ?? 'agente'), 'aceptar');
+      const x = pruebaDe(p), si = boton('principal', 'Aceptar paso', () => aceptar(plan, p, quienDe(p)), 'aceptar');
       const tipo = el('select', { id: 'tipo-prueba', onchange: () => { x.tipo = tipo.value; mostrar(); } }, ...[['auto', 'Con un comando'], ['manual', 'La miro yo'], ['ambas', 'Con un comando y la miro yo'], ['ninguna', 'Sin comprobar']]
         .map(([value, textContent]) => el('option', { value, textContent, selected: value === x.tipo })));
       const com = el('input', { type: 'text', id: 'comando', value: x.comando, placeholder: 'Por ejemplo: npm test', spellcheck: false, oninput: () => { x.comando = com.value; mostrar(); } });
@@ -850,7 +893,7 @@
         const casilla = rev.querySelector('input');
         casilla.disabled = conManual(x);
         casilla.checked = conManual(x) || quiereRevisar(p);
-        const e = elecciones[clave] ?? p.sugerido ?? 'agente';
+        const e = quienDe(p);
         ind.hidden = e === 'humano';
         rev.hidden = e === 'humano' || e === 'guia';
       };
@@ -898,6 +941,17 @@
   }
 
   function pintar() {
+    const dicho = nuevo && datos.respuesta?.n === nuevo.n ? datos.respuesta : undefined;
+    if (dicho) {
+      delete datos.respuesta;
+      if (dicho.error) Object.assign(nuevo, { error: dicho.error, enviando: false }); else nuevo = undefined;
+    }
+    if (datos.crear) { delete datos.crear; if (!nuevo) return empezarPlan(); }
+    if (nuevo && datos.activo) {
+      // Mientras escribe no se vuelve a dibujar: perdería el cursor.
+      if (!app.querySelector('.plan-nuevo') || dicho) app.replaceChildren(formularioPlan());
+      return;
+    }
     const sx = zona()?.scrollLeft ?? 0, sy = zona()?.scrollTop ?? 0;
     const antes = app.querySelector('.contenido'), sd = antes?.scrollTop ?? 0, pasoAntes = antes?.dataset.id;
     const act = document.activeElement, idFoco = act?.id, foco = act?.tagName === 'TEXTAREA' || act?.type === 'text' ? [act.selectionStart, act.selectionEnd] : null;
@@ -912,7 +966,7 @@
     const plan = datos.plan;
     if (!plan) {
       app.append(...(aviso ? [aviso] : []), el('div', { className: 'vacio' }, el('h1', { textContent: 'Todavía no hay un plan' }),
-        el('p', { textContent: `Abre una conversación nueva de ${PROGRAMA} y pídele un desarrollo. Sus pasos aparecerán aquí.` })));
+        el('p', { textContent: `Abre una conversación nueva de ${PROGRAMA} y pídele un desarrollo. Sus pasos aparecerán aquí. También puedes escribirlos tú.` }), boton('secundario', 'Crear un plan a mano', empezarPlan, 'ctl-crear')));
       return;
     }
     const r = datos.respuesta;
@@ -940,8 +994,9 @@
     const hechos = plan.pasos.filter(x => x.estado === 'hecho' || x.estado === 'omitido').length;
     const criticos = datos.archivado ? 0 : plan.pasos.filter(x => x.critico && x.estado !== 'hecho' && x.estado !== 'omitido').length;
     app.append(el('header', {}, el('h1', { textContent: plan.titulo }), el('span', { className: 'avance' }, criticos ? el('span', { className: 'criticos' }, icono('escudo', 'critico'), `${criticos} ${criticos === 1 ? 'crítico' : 'críticos'} por hacer`) : null, el('progress', { value: hechos, max: plan.pasos.length }), `${hechos} de ${plan.pasos.length} pasos`,
-      Object.assign(boton('secundario', 'Exportar', () => vscode.postMessage({ tipo: 'exportar' }), 'ctl-exportar'), { title: 'Abrir el plan como documento Markdown' }))),
-      ...(aviso ? [aviso] : []), datos.archivado ? deHistorial(plan) : turno(plan.pasos), ...(x ? [barraOrden(x, viendoOrden)] : []), el('main', {}, el('div', { className: 'mapa' }, diagrama(conOrden(plan)), controles()), divisor(),
+      Object.assign(boton('secundario', 'Exportar', () => vscode.postMessage({ tipo: 'exportar' }), 'ctl-exportar'), { title: 'Abrir el plan como documento Markdown' })),
+      plan.unPaso && plan.pasos.length === 1 ? el('p', { className: 'un-paso', textContent: `Por qué es un solo paso: ${plan.unPaso}` }) : null),
+      ...(aviso ? [aviso] : []), ...(datos.archivado ? [deHistorial(plan)] : [porCompletar(plan), porCompletar(plan) && !pendientes(plan.pasos).length ? null : turno(plan.pasos)].filter(Boolean)), ...(x ? [barraOrden(x, viendoOrden)] : []), el('main', {}, el('div', { className: 'mapa' }, diagrama(conOrden(plan)), controles()), divisor(),
         editando ? edicion.tipo === 'mover' ? formularioMover(plan) : formulario(plan) : viendoOrden ? detalleOrden(x) : detalle(plan, p)));
     app.querySelector('main').style.setProperty('--ancho', prefs.ancho + 'px');
     // Un plan recién abierto se ajusta a la ventana, sin llegar a ser ilegible.

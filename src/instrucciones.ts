@@ -29,6 +29,7 @@ Un buen paso cumple los cuatro:
 - No rompe nada: al acabarlo el proyecto sigue funcionando aunque no se haga el siguiente.
 - Revisable de una vez: el usuario puede entenderlo y aceptarlo sin estudiarlo por partes.
 No separes cambios que solo tienen sentido juntos (una función y sus pruebas) ni pasos que cueste más explicar que hacer.
+Una aplicación, un juego o una función completa son varios pasos, aunque quepan en un archivo. Un buscaminas, por ejemplo: tablero y minas; descubrir casillas; banderas y final de la partida; interfaz. Un plan de un solo paso es para un cambio pequeño.
 Dos pasos son independientes solo si se cumplen los tres:
 - Ninguno necesita el resultado del otro.
 - No tocan los mismos archivos ni recursos comunes: dependencias, migraciones, configuración.
