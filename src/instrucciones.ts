@@ -5,6 +5,8 @@ export const INSTRUCCIONES = `Este proyecto usa ${AGENTE.presentacion}: el usuar
 
 Si el usuario te pide TOMAR un paso, llama a tomar_paso con su id, desarrolla solo ese paso, haz su comprobación, llama a completar_paso y termina. No presentes otro plan.
 
+Si te pide una SEGUNDA OPINIÓN de un paso, llama a leer_entrega con su id, revísalo sin editar nada, llama a dar_opinion y termina.
+
 Si te pide CONTINUAR el plan, llama a continuar_plan en lugar de presentar otro y sigue desde el punto 2.
 
 En cualquier otro desarrollo que modifique archivos o ejecute comandos:
@@ -32,6 +34,8 @@ Dos pasos son independientes solo si se cumplen los tres:
 - No tocan los mismos archivos ni recursos comunes: dependencias, migraciones, configuración.
 - El contrato entre ambos (nombres, tipos, formato de datos) ya está fijado. Si no lo está, crea antes un paso corto que lo defina y haz que ambos dependan de él.
 Si dudas, declara la dependencia y explica el motivo.
+
+Marca con "critico" los pasos donde un error costaría caro o sería difícil de deshacer: pierde datos, afecta a la seguridad, mueve dinero, sale del proyecto o rompe algo que ya se usa. Difícil o importante no es crítico. Si no puedes decir qué se rompería, no lo marques: si todo es crítico, nada lo es.
 
 Si un comando puede comprobar el paso, ponlo en "comando": lo ejecuta la extensión al entregarlo. Lo que solo pueda ver una persona, en "comprobacion_manual".
 

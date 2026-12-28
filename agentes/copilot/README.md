@@ -33,6 +33,22 @@ Al aceptar un paso puedes escribir **indicaciones** para quien lo haga y elegir 
 
 Si lo revisas, al acabar verás el resumen, qué dio la comprobación según Copilot y los archivos cambiados. Pulsa uno para ver la diferencia. Después elige **Dar por bueno** o **Pedir correcciones**. Los pasos que dependen de él esperan a tu respuesta.
 
+### Pasos críticos
+
+Un **escudo** señala los pasos donde un error costaría caro o sería difícil de deshacer: los que pueden perder datos, afectan a la seguridad, mueven dinero, salen del proyecto o rompen algo que ya se usa. Copilot los propone al crear el plan y debe decir qué pasaría si salen mal. Verás el motivo en el detalle del paso, y en la cabecera, cuántos quedan.
+
+- Al aceptarlos, **revisar el resultado al terminar** está activado, aunque lo tengas quitado en los demás. Puedes desmarcarlo.
+- Al revisarlos, Stepnod te recomienda pedir una segunda opinión. No la pide por su cuenta.
+- Con **Marcar como crítico...** o **Quitar la marca de crítico**, en el botón **▾** de un paso sin empezar, decides tú. Copilot no cambia lo que elijas en ese plan.
+
+La marca es el juicio de Copilot: un paso sin escudo también puede tener riesgos.
+
+### Pedir una segunda opinión
+
+Mientras revisas un paso, pulsa **Segunda opinión** para que otra sesión de Copilot, que no lo ha hecho, lea los cambios. Se abre una conversación con el encargo escrito: pulsa Enter para enviarlo. Solo puede leer, no editar ni ejecutar comandos.
+
+En el paso verás su conclusión y los problemas que haya encontrado, con un enlace a cada archivo. **Corregir los hallazgos...** los prepara como petición de correcciones, para que quites los que no compartas antes de enviarla. La decisión sigue siendo tuya: puedes dar el paso por bueno sin esperar. Cada revisión consume uso de tu cuenta.
+
 ### Comprobar cada paso
 
 Antes de aceptar un paso eliges cómo se comprobará al terminar. Copilot propone una opción y tú puedes cambiarla:
@@ -180,6 +196,17 @@ Cada caja muestra cómo se comprueba el paso, y en su detalle verás por qué de
 Los pasos que no dependen entre sí pueden avanzar a la vez. Con **Reasignar**, un paso en marcha vuelve a quedar pendiente; los cambios ya hechos en los archivos se conservan.
 
 Para un cambio rápido sin plan, usa **Stepnod para Copilot: Pausar o reanudar el control**. Para quitarlo, **Stepnod para Copilot: Desactivar en este proyecto**.
+
+## Si algo no funciona
+
+Ejecuta **Stepnod para Copilot: Revisar instalación**. También está en el menú `...` de la barra lateral. Comprueba:
+
+- Node.js, y que el chat de VS Code esté disponible y con los hooks encendidos.
+- La conexión con el proyecto: que el servidor del plan arranca y que el control bloquea de verdad una edición sin aprobar.
+- Que no haya otra versión activada ni restos de la versión provisional para Copilot, que bloquearían al agente.
+- Si el control está en pausa y si hay una versión nueva.
+
+Pulsa un problema para arreglarlo; antes de quitar nada te pregunta. **Copiar el informe** sirve para pedir ayuda: no lleva rutas ni nada de tu proyecto. Si la carpeta no es de confianza, VS Code apaga Stepnod y este comando no aparece: confía primero en ella.
 
 ## Qué cambia en tu proyecto
 

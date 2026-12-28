@@ -1,7 +1,6 @@
 import * as vscode from 'vscode';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { Orden, Paso, Plan, REGLAS, anotarPrueba, archivosComunes, limpiarComando, atendido, sinRecoger, bloqueos, conCerrojo, dentro, enMarcha, enPausa, esDeHumano, guardarPlan, reiniciar, seApoyanEn, sesionDelPaso, leerPlan, ordenar, rutaPausa, terminado } from './nucleo';
 import { deshacerArchivos, leerCopia, prepararDeshacer, recuperarArchivos, sePuedeDeshacer, sePuedeRecuperar } from './copias';
@@ -12,9 +11,10 @@ import { exportar } from './exportar';
 import { Edicion, deshacerCambio, editar, verUltimoCambio } from './edicion';
 import { Gesto, proponer, resolverPropuesta, verPropuesta } from './propuesta';
 import { AGENTE } from '#agente/agente';
-import { abrirConversacion, abrirSesionExistente, esConversacion } from '#agente/abrir';
+import { abrirConversacion, abrirSesionExistente, esConversacion, revisarAgente } from '#agente/abrir';
 import { DETALLE_ACTIVAR, actualizar, conectar, desconectar, incompatible } from '#agente/conexion';
-import { estaActivo } from './archivos';
+import { estaActivo, guardarJson, leerJson } from './archivos';
+import { Arreglo, Punto, buscarRestos, informe, quitarRestosDeMcp, revisar, versionNode } from './diagnostico';
 import { Version, buscarVersion, descargar } from './version';
 
 const CADA_MS = 6 * 3600_000;
@@ -41,6 +41,7 @@ function resumir(p: Paso & { sinAtender?: boolean }, bloqueado: boolean): [icono
 
 function guiaMarkdown(p: Paso): string {
   const partes = [`# ${p.titulo}`, p.guia!.texto];
+  if (p.critico) partes.push(`**Paso crítico**${p.critico.motivo ? `: ${p.critico.motivo}` : '.'}`);
   if (p.indicaciones) partes.push('## Lo que pediste', p.indicaciones);
   if (p.comprobacion) partes.push('## Cómo se comprueba', p.comprobacion);
   if (p.guia!.fragmentos.length) partes.push('## Código');
@@ -76,6 +77,7 @@ function avisosDe(plan: Plan & { nuevoOrden?: ReturnType<typeof verPropuesta>; p
     if (p.esperando && p.decidible) poner('aprobar', `${AGENTE.nombre} espera tu aprobación`);
     if (p.estado === 'en_desarrollo' && p.peticion) poner(`permiso/${p.peticion.archivos}`, `${p.ejecutor === 'sesion' ? `Otra sesión de ${AGENTE.nombre}` : AGENTE.nombre} pide permiso para tocar otros archivos`);
     if (p.estado === 'revision') poner(`revision/${p.ronda}/${p.prueba?.cuando}`, p.prueba && p.prueba.estado !== 'bien' ? 'La comprobación no salió bien' : 'Paso terminado, espera tu revisión');
+    if (p.estado === 'revision' && p.opinion?.estado === 'dada') poner(`opinion/${p.ronda}/${p.opinion.sesion}`, 'Segunda opinión lista');
     if (p.estado === 'en_desarrollo' && p.guia) poner('guia', 'Tu guía está lista');
     if (p.estado === 'hecho' && !p.revisar && (!p.deHumano || p.prueba)) poner('hecho', p.prueba?.estado === 'bien' ? 'Paso terminado y comprobado' : 'Paso terminado', false);
   }
@@ -244,12 +246,18 @@ export function activate(ctx: vscode.ExtensionContext) {
     const aplicada = ordenar(r, { ...o, comentario: String((o as { comentario?: string }).comentario ?? '') } as Orden);
     refrescar(true);
     if (aplicada && o.accion === 'aceptar' && o.ejecutor === 'sesion') await abrirSesion(o.id);
+    if (aplicada && o.accion === 'opinar') await abrirOpinion(o.id);
   }
 
   /** Abre una conversación nueva del agente con el encargo escrito. El usuario tiene que enviarlo. */
   function abrirSesion(id: string) {
     const { paso } = pasoActual(id);
     return abrirAgente(`Toma el paso ${paso.id} del plan de ${AGENTE.marca}: llama a la herramienta ${AGENTE.herramienta('tomar_paso')} con el id ${paso.id} y sigue sus indicaciones.`, `para que empiece "${paso.titulo}"`);
+  }
+  /** Abre una conversación nueva para que revise la entrega del paso. */
+  function abrirOpinion(id: string) {
+    const { paso } = pasoActual(id);
+    return abrirAgente(`Dame una segunda opinión del paso ${paso.id} del plan de ${AGENTE.marca}: llama a la herramienta ${AGENTE.herramienta('leer_entrega')} con el id ${paso.id} y sigue sus indicaciones.`, `para que revise "${paso.titulo}"`);
   }
   async function abrirAgente(encargo: string, para: string) {
     if (await abrirConversacion(encargo)) {
@@ -262,8 +270,8 @@ export function activate(ctx: vscode.ExtensionContext) {
   }
 
   /** Va a la conversación en la que se hace o se hizo el paso. "sola": al pulsar la caja, sin que el usuario lo pida expresamente. */
-  async function verSesion(id: string, sola = false) {
-    const { plan, paso } = pasoActual(id, viendo), suya = sesionDelPaso(plan, paso);
+  async function verSesion(id: string, sola = false, opinion = false) {
+    const { plan, paso } = pasoActual(id, viendo), suya = !opinion ? sesionDelPaso(plan, paso) : paso.opinion?.sesion ? { sesion: paso.opinion.sesion } : undefined;
     if (!suya) { if (sola) return; throw new Error('ese paso no tiene una conversación que abrir.'); }
     const abierta = await sinTaparDiagrama(() => abrirSesionExistente(suya.sesion, ctx.globalStorageUri.fsPath));
     const texto = `No se encuentra la conversación de "${paso.titulo}". Puede que la hayas borrado o que no se abriera en este VS Code.`;
@@ -315,6 +323,14 @@ export function activate(ctx: vscode.ExtensionContext) {
     const abs = paso.archivos[i] === undefined ? undefined : dentro(r, paso.archivos[i]);
     if (!abs || !esArchivo(abs)) throw new Error('ese archivo no existe en el proyecto.');
     await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(abs), { viewColumn: vscode.ViewColumn.One, preview: false });
+  }
+
+  /** Abre el archivo del que habla la segunda opinión, en su línea. */
+  async function verHallazgo(id: string, i: number) {
+    const { r, paso } = pasoActual(id, viendo), h = paso.opinion?.hallazgos?.[i], abs = h?.archivo && dentro(r, h.archivo);
+    if (!abs || !esArchivo(abs)) throw new Error('ese archivo no existe en el proyecto.');
+    const linea = Math.max(0, (h.linea ?? 1) - 1);
+    await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(abs), { viewColumn: vscode.ViewColumn.One, preview: false, selection: new vscode.Range(linea, 0, linea, 0) });
   }
 
   /** Los cambios sin guardar del editor se perderían, o volverían a escribirse encima. */
@@ -402,6 +418,14 @@ export function activate(ctx: vscode.ExtensionContext) {
     }
   }
 
+  /** Pone o quita la marca de crítico. El motivo es opcional. */
+  async function marcarPaso(id: string) {
+    const { plan, paso } = pasoActual(id), critico = !paso.critico;
+    const motivo = critico ? await vscode.window.showInputBox({ title: `Marcar "${paso.titulo}" como crítico`, prompt: 'Qué pasaría si sale mal (opcional)', placeHolder: 'Por ejemplo: se perderían los pedidos', ignoreFocusOut: true }) : undefined;
+    if (critico && motivo === undefined) return; // se ha echado atrás
+    await editarPlan({ plan: plan.id, revisiones: { [id]: paso.revision }, tipo: 'marcar', id, critico, motivo });
+  }
+
   /** Mueve pasos o conexiones en el diagrama. El plan no cambia hasta que el usuario lo aplica. */
   function moverPasos(plan: string, g: Gesto) {
     const r = raiz();
@@ -478,8 +502,8 @@ export function activate(ctx: vscode.ExtensionContext) {
       const [icono, texto, color] = resumir(p, p.faltan.length > 0);
       const item = new vscode.TreeItem(p.titulo);
       item.id = p.id;
-      item.description = texto;
-      item.tooltip = `${p.titulo}: ${texto}`;
+      item.description = p.critico ? `${texto}. Crítico` : texto;
+      item.tooltip = `${p.titulo}: ${item.description}`;
       item.iconPath = new vscode.ThemeIcon(icono, color ? new vscode.ThemeColor(color) : undefined);
       item.command = { command: `${AGENTE.prefijo}.abrir`, title: 'Ver en el diagrama', arguments: [p.id] };
       return item;
@@ -529,13 +553,16 @@ export function activate(ctx: vscode.ExtensionContext) {
       if (m.tipo === 'listo') { panelListo = true; refrescar(true); }
       if (m.tipo === 'activar') void vscode.commands.executeCommand(`${AGENTE.prefijo}.activar`);
       if (m.tipo === 'orden') void intentar(() => mandar(m.orden));
+      if (m.tipo === 'marcar') void intentar(() => marcarPaso(m.id));
       if (m.tipo === 'editar') void intentar(() => editarPlan(m.edicion, m.n));
       if (m.tipo === 'mover') void intentar(() => moverPasos(m.plan, m.gesto));
       if (m.tipo === 'revertirCambio') void intentar(() => revertirCambio(m.plan, m.cuando));
       if (m.tipo === 'propuesta') void intentar(() => decidirPropuesta(m.plan, m.n, m.accion));
       if (m.tipo === 'continuar') void intentar(() => abrirAgente(CONTINUAR, 'para que continúe el plan'));
       if (m.tipo === 'abrirSesion') void intentar(() => abrirSesion(m.id));
-      if (m.tipo === 'verSesion') void intentar(() => verSesion(m.id, m.sola === true));
+      if (m.tipo === 'verSesion') void intentar(() => verSesion(m.id, m.sola === true, m.opinion === true));
+      if (m.tipo === 'abrirOpinion') void intentar(() => abrirOpinion(m.id));
+      if (m.tipo === 'verHallazgo') void intentar(() => verHallazgo(m.id, m.i));
       if (m.tipo === 'verGuia') void intentar(() => verGuia(m.id));
       if (m.tipo === 'copiar') void intentar(() => copiar(m.id, m.i));
       if (m.tipo === 'abrirArchivoPaso') void intentar(() => abrirArchivoPaso(m.id, m.i));
@@ -687,8 +714,7 @@ export function activate(ctx: vscode.ExtensionContext) {
   comando(`${AGENTE.prefijo}.retomarPlan`, (_, x) => retomarPlan(deLista(x)));
   comando(`${AGENTE.prefijo}.borrarPlan`, (_, x) => borrarPlan(deLista(x)));
   comando(`${AGENTE.prefijo}.activar`, async r => {
-    const hayNode = await new Promise<boolean>(ok => execFile('node', ['--version'], e => ok(!e)));
-    if (!hayNode) throw new Error('hace falta Node.js 18 o posterior. Instálalo desde nodejs.org y reinicia VS Code.');
+    if (!await versionNode()) throw new Error('hace falta Node.js 18 o posterior. Instálalo desde nodejs.org y reinicia VS Code.');
     const otra = incompatible(r);
     if (otra) throw new Error(`este proyecto ya usa ${otra}, y las dos versiones a la vez se bloquean entre sí. Desactiva antes la otra con "${otra}: Desactivar en este proyecto".`);
     const si = await vscode.window.showInformationMessage(`¿Activar ${AGENTE.producto} en este proyecto?`, {
@@ -710,6 +736,58 @@ export function activate(ctx: vscode.ExtensionContext) {
     }, 'Desactivar');
     if (si) desconectar(r);
   });
+
+  async function puntosDe(r: string): Promise<Punto[]> {
+    const puntos = await revisar(r, dist, await revisarAgente(r));
+    if ((vscode.workspace.workspaceFolders?.length ?? 0) > 1) puntos.push({ estado: 'aviso', texto: 'Hay varias carpetas abiertas', como: `${AGENTE.marca} solo usa la primera: ${path.basename(r)}.` });
+    if (ajustes().get('buscarActualizaciones', true)) {
+      const actual = String(ctx.extension.packageJSON.version);
+      try {
+        const v = await buscarVersion(actual);
+        puntos.push(v ? { estado: 'aviso', texto: `Hay una versión nueva: ${v.version}`, como: `Tienes la ${actual}.`, arreglo: 'actualizar' } : { estado: 'bien', texto: `${AGENTE.producto} ${actual} es la última versión` });
+      } catch { puntos.push({ estado: 'aviso', texto: 'No se ha podido buscar si hay una versión nueva', como: 'Puede que no haya conexión con GitHub. El resto funciona igual.' }); }
+    }
+    return puntos;
+  }
+  const ARREGLOS: Record<Arreglo, string> = { activar: 'Activar en este proyecto', conectar: 'Volver a conectar', quitarRestos: 'Quitar los restos...', reanudar: 'Reanudar el control', actualizar: 'Actualizar...' };
+  /** Devuelve false si el usuario se echa atrás. */
+  async function arreglar(r: string, a: Arreglo): Promise<boolean> {
+    if (a === 'activar') await vscode.commands.executeCommand(`${AGENTE.prefijo}.activar`);
+    if (a === 'actualizar') { await buscarActualizacion(true); return false; }
+    if (a === 'reanudar') fs.rmSync(rutaPausa(r), { force: true });
+    if (a === 'conectar') {
+      conectar(r, dist);
+      void vscode.window.showInformationMessage(`Conectado de nuevo. Abre una conversación nueva de ${AGENTE.programa} para que lo detecte.`);
+    }
+    if (a === 'quitarRestos') {
+      const { archivos, enMcp } = buscarRestos(r);
+      if (await vscode.window.showWarningMessage('¿Quitar los restos de la versión provisional?', {
+        modal: true, detail: `${archivos.length ? `Irán a la papelera, con el plan y las copias que guardara esa versión:\n${enumerar(archivos)}\n\n` : ''}${enMcp ? 'Se quitará su servidor de .mcp.json. Lo demás de ese archivo no cambia.\n\n' : ''}Los planes de ${AGENTE.marca} y tu código no se tocan.`,
+      }, 'Quitar') !== 'Quitar') return false;
+      // Se lee antes de borrar nada, por si no es válido.
+      const f = path.join(r, '.mcp.json'), mcp = enMcp ? quitarRestosDeMcp(leerJson(f)) : undefined;
+      for (const x of archivos) await vscode.workspace.fs.delete(vscode.Uri.file(path.join(r, x)), { recursive: true, useTrash: true });
+      if (mcp) guardarJson(f, mcp);
+    }
+    refrescar(true);
+    return true;
+  }
+  /** Muestra la revisión. Al pulsar un problema con arreglo, lo arregla y vuelve a revisar. */
+  async function revisarInstalacion(r: string) {
+    for (;;) {
+      const puntos = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Revisando la instalación' }, () => puntosDe(r));
+      const cuantos = puntos.filter(p => p.estado === 'mal').length;
+      const orden = { mal: 0, aviso: 1, bien: 2 }, icono = { mal: '$(error)', aviso: '$(warning)', bien: '$(check)' };
+      type Fila = vscode.QuickPickItem & { punto?: Punto; copiar?: boolean };
+      const x = await vscode.window.showQuickPick<Fila>([
+        ...[...puntos].sort((a, b) => orden[a.estado] - orden[b.estado]).map(p => ({ label: `${icono[p.estado]} ${p.texto}`, description: p.arreglo && `Pulsa para: ${ARREGLOS[p.arreglo]}`, detail: p.como, punto: p })),
+        { label: '', kind: vscode.QuickPickItemKind.Separator }, { label: '$(copy) Copiar el informe', detail: 'Para pedir ayuda. No lleva rutas ni nada de tu proyecto.', copiar: true },
+      ], { title: `${AGENTE.producto}: ${cuantos ? `${cuantos} ${cuantos === 1 ? 'problema' : 'problemas'}` : 'todo lo necesario funciona'}`, placeHolder: 'Pulsa un problema para arreglarlo, o Escape para cerrar', ignoreFocusOut: true });
+      if (x?.copiar) { await vscode.env.clipboard.writeText(informe(puntos)); vscode.window.setStatusBarMessage('Informe copiado', 3000); }
+      if (!x?.punto?.arreglo || !await arreglar(r, x.punto.arreglo)) return;
+    }
+  }
+  comando(`${AGENTE.prefijo}.revisar`, revisarInstalacion);
 
   /** Instala la versión publicada. Solo se llama cuando el usuario pulsa "Actualizar". */
   async function instalar(v: Version) {
@@ -761,5 +839,5 @@ export function activate(ctx: vscode.ExtensionContext) {
   const reloj = setInterval(refrescar, 500);
   ctx.subscriptions.push({ dispose: () => { clearInterval(reloj); probando?.parar(); salida?.dispose(); } });
 
-  return { agente: AGENTE, planes: () => planesLista().map(a => [a.plan.id, a.plan.titulo]), paraPanel: () => paraPanel(vista()), vista, mandar, commitPaso, pararPrueba: () => probando?.parar(), editarPlan, moverPasos, decidirPropuesta, revertirCambio, abrirSesion, verSesion, abrirFragmento, abrirArchivoPaso, verCambio, verCambios, deshacer, recuperar, verGuia, buscarSiToca, lista: () => pasosLista().map(p => [p.titulo, resumir(p, p.faltan.length > 0)[1]]), panelAbierto: () => !!panel };
+  return { agente: AGENTE, puntosDe, informe, planes: () => planesLista().map(a => [a.plan.id, a.plan.titulo]), paraPanel: () => paraPanel(vista()), vista, mandar, commitPaso, pararPrueba: () => probando?.parar(), editarPlan, marcarPaso, moverPasos, decidirPropuesta, revertirCambio, abrirSesion, verSesion, verHallazgo, abrirFragmento, abrirArchivoPaso, verCambio, verCambios, deshacer, recuperar, verGuia, buscarSiToca, lista: () => pasosLista().map(p => [p.titulo, resumir(p, p.faltan.length > 0)[1]]), panelAbierto: () => !!panel };
 }

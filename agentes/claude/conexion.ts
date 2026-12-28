@@ -38,6 +38,21 @@ export function actualizar(raiz: string, dist: string) {
   if (JSON.stringify(aj) !== antes) guardarJson(ajustes, aj);
 }
 
+/** Qué falta o sobra en la configuración para que Claude Code use el control. */
+export function revisarConexion(raiz: string): string[] {
+  const r = rutas(raiz), mcp = leerJson(r.mcp), aj = leerJson(r.ajustes), bueno: Json = {}, faltan: string[] = [];
+  ponerHook(bueno);
+  if (!mcp.mcpServers?.pasos) faltan.push('falta el servidor en .mcp.json');
+  if (JSON.stringify(aj.hooks?.PreToolUse?.filter(esNuestro)) !== JSON.stringify(bueno.hooks.PreToolUse)) faltan.push('falta el control en .claude/settings.local.json');
+  if (!aj.enabledMcpjsonServers?.includes('pasos') || aj.disabledMcpjsonServers?.includes('pasos')) faltan.push('el servidor no está permitido');
+  return faltan;
+}
+/** Claude Code admite apagar todos los hooks. Volver a conectar no lo arregla: es una decisión del usuario. */
+export function hooksApagados(raiz: string, personal: string): string | undefined {
+  return ([['.claude/settings.local.json', rutas(raiz).ajustes], ['.claude/settings.json', path.join(raiz, '.claude', 'settings.json')], ['tus ajustes personales de Claude Code', path.join(personal, '.claude', 'settings.json')]] as const)
+    .find(([, f]) => { try { return leerJson(f).disableAllHooks === true; } catch { return false; } })?.[0];
+}
+
 export function conectar(raiz: string, dist: string) {
   const r = rutas(raiz);
   // Se leen los dos antes de escribir, para no dejarlo a medias si uno es inválido.
@@ -48,6 +63,7 @@ export function conectar(raiz: string, dist: string) {
 
   ponerHook(aj);
   aj.enabledMcpjsonServers = [...new Set([...(aj.enabledMcpjsonServers ?? []), 'pasos'])];
+  if (aj.disabledMcpjsonServers) aj.disabledMcpjsonServers = aj.disabledMcpjsonServers.filter((x: string) => x !== 'pasos');
   aj.permissions ??= {};
   aj.permissions.allow = [...new Set([...(aj.permissions.allow ?? []), 'mcp__pasos'])];
 

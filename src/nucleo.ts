@@ -24,6 +24,21 @@ export interface Prueba {
 }
 /** Algo que el usuario mira por sí mismo. */
 export interface Punto { texto: string; bien?: boolean }
+/** Lo que opina de la entrega una sesión que no la hizo. */
+export interface Hallazgo { gravedad: 'grave' | 'leve'; texto: string; archivo?: string; linea?: number }
+export interface Opinion {
+  /** pedida: falta que el usuario envíe el encargo. */
+  estado: 'pedida' | 'en_curso' | 'dada';
+  /** Entrega a la que se refiere. */
+  ronda?: number;
+  sesion?: string;
+  veredicto?: 'bien' | 'con_reparos' | 'mal';
+  resumen?: string;
+  hallazgos?: Hallazgo[];
+}
+/** Por qué un error en el paso costaría caro o sería difícil de deshacer. Sin riesgo: lo marcó el usuario. */
+export const RIESGOS = { datos: 'puede perder o alterar datos', seguridad: 'afecta a la seguridad', dinero: 'mueve dinero', irreversible: 'no se puede deshacer o sale del proyecto', rompe: 'puede romper algo que ya se usa' };
+export interface Critico { riesgo?: keyof typeof RIESGOS; motivo: string }
 export interface Guia { texto: string; fragmentos: Fragmento[] }
 export interface Paso {
   id: string;
@@ -38,6 +53,10 @@ export interface Paso {
   comando?: string;
   manual?: Punto[];
   prueba?: Prueba;
+  opinion?: Opinion;
+  critico?: Critico;
+  /** El usuario ha puesto o quitado la marca de crítico: el agente ya no la cambia. */
+  criticoElegido?: boolean;
   commit?: { hash: string; rama: string };
   estado: Estado;
   revision: number;
@@ -126,6 +145,8 @@ export type Orden = { plan: string; id: string; revision: number } & (
   | { accion: 'aprobar'; /** Puntos de "manual" que el usuario ha visto bien. */ marcados?: number[] }
   | { accion: 'comprobar'; comando: string }
   | { accion: 'corregir'; comentario: string }
+  /** Pide una segunda opinión de la entrega. */
+  | { accion: 'opinar' }
   | { accion: 'permitir' }
   | { accion: 'denegar'; comentario: string }
   | { accion: 'cambios'; comentario: string }
@@ -342,6 +363,7 @@ export function reiniciar(p: Paso) {
   delete p.deshecho;
   delete p.recogido;
   delete p.prueba;
+  delete p.opinion;
   delete p.commit;
   if (p.manual) p.manual = p.manual.map(({ texto }) => ({ texto }));
 }
@@ -393,6 +415,7 @@ export function ordenar(raiz: string, o: Orden): boolean {
         // Si la comprobación falló, el error ya dice qué hay que corregir.
         if (p.estado !== 'revision' || (!o.comentario.trim() && (!p.prueba || p.prueba.estado === 'bien'))) return false;
         p.estado = 'en_desarrollo';
+        delete p.opinion; // era de la entrega anterior
         if (esDeHumano(p)) break; // sigue el usuario
         p.correcciones = o.comentario.trim() || 'La comprobación no ha salido bien. Corrige la causa.';
         p.porCorregir = true;
@@ -405,6 +428,10 @@ export function ordenar(raiz: string, o: Orden): boolean {
         p.estado = 'comprobando';
         break;
       }
+      case 'opinar':
+        if (p.estado !== 'revision') return false;
+        p.opinion = { estado: 'pedida', ronda: p.ronda };
+        break;
       case 'permitir':
         if (p.estado !== 'en_desarrollo' || !p.peticion) return false;
         p.archivos = [...new Set([...p.archivos, ...p.peticion.archivos])];

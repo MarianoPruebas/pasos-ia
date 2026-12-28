@@ -5,9 +5,10 @@ import * as readline from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import { AGENTE } from '#agente/agente';
 import {
-  EJECUTORES, Guia, Paso, Plan, alEntregar, contarPrueba, limpiarComando, limpiarPuntos, anunciado, atendido, bloqueos, conCerrojo, dentro, enMarcha, enRevision, esDeHumano, guardarPlan, latir, leerPlan, leerReglas, pasoDeSesion, reiniciar, terminado,
+  EJECUTORES, RIESGOS, Guia, Paso, Plan, alEntregar, contarPrueba, limpiarComando, limpiarPuntos, anunciado, atendido, bloqueos, conCerrojo, dentro, enMarcha, enRevision, esDeHumano, guardarPlan, latir, leerPlan, leerReglas, pasoDeSesion, reiniciar, terminado,
 } from './nucleo';
-import { calcularCambios, estadoGit, prepararCopias } from './copias';
+import { calcularCambios, estadoGit, leerCopia, prepararCopias } from './copias';
+import { diferencias } from './diferencias';
 import { archivar, esBorrador, podar } from './historial';
 import { antecesores, choques } from './edicion';
 import { anotarEvaluacion, choquesNuevos, conPropuesta, porEvaluar } from './propuesta';
@@ -31,6 +32,13 @@ const sugerencia = {
   type: 'string', enum: [...EJECUTORES],
   description: 'Quién conviene que lo haga, solo si lo dicen el usuario o las reglas del proyecto. agente: tú; sesion: otra sesión; humano: el usuario; guia: el usuario con tu código y guía',
 };
+const critico = (quitar: boolean) => ({
+  ...objeto({
+    riesgo: { type: 'string', enum: [...Object.keys(RIESGOS), ...(quitar ? ['ninguno'] : [])], description: Object.entries(RIESGOS).map(([k, v]) => `${k}: ${v}`).join('; ') + (quitar ? '; ninguno: quita la marca' : '') },
+    motivo: { ...texto, description: 'Qué pasaría si sale mal, en una frase concreta, p. ej. "si falla la migración, se pierden los usuarios"' },
+  }, ['riesgo', 'motivo']),
+  description: 'Solo si un error en este paso costaría caro o sería difícil de deshacer. El usuario lo verá resaltado. Omítelo en los demás',
+});
 const dependencias = {
   type: 'array', description: 'Pasos que deben terminar antes. Dos pasos que tocan el mismo archivo necesitan un orden',
   items: objeto({
@@ -39,6 +47,7 @@ const dependencias = {
   }, ['id', 'motivo']),
 };
 
+const OPINIONES = ['bien', 'con_reparos', 'mal'], GRAVEDADES = ['grave', 'leve'];
 const VEREDICTOS = ['viable', 'con_cambios', 'no_recomendable'];
 
 const HERRAMIENTAS = [
@@ -65,6 +74,7 @@ const HERRAMIENTAS = [
           archivos: { ...lista, description: 'Todos los archivos que se crearán o modificarán: ruta relativa, carpeta ("src/icons/") o comodín ("docs/*.md")' },
           depende_de: dependencias,
           ejecutor_sugerido: sugerencia,
+          critico: critico(false),
         }, ['id', 'titulo', 'descripcion', 'comprobacion', 'archivos', 'depende_de']),
       },
     }, ['titulo', 'contexto', 'pasos']),
@@ -77,7 +87,7 @@ const HERRAMIENTAS = [
   {
     name: 'revisar_paso',
     description: 'Modifica un paso no empezado, por ejemplo cuando el usuario pide cambios. Después hay que volver a solicitar su aprobación.',
-    inputSchema: objeto({ id: texto, titulo: texto, descripcion: texto, comprobacion, comando, comprobacion_manual: manual, archivos: lista, depende_de: dependencias }, ['id']),
+    inputSchema: objeto({ id: texto, titulo: texto, descripcion: texto, comprobacion, comando, comprobacion_manual: manual, archivos: lista, depende_de: dependencias, critico: critico(true) }, ['id']),
   },
   {
     name: 'completar_paso',
@@ -131,6 +141,28 @@ const HERRAMIENTAS = [
         items: objeto({ id: texto, depende_de: { ...dependencias, description: 'Lista completa de pasos que debe esperar' }, descripcion: texto, comprobacion, archivos: lista }, ['id']),
       },
     }, ['propuesta', 'veredicto', 'explicacion']),
+  },
+  {
+    name: 'leer_entrega',
+    description: 'Devuelve un paso ya entregado por otra sesión, con sus cambios, para que des una segunda opinión. Úsala solo si el usuario te pide revisar ese paso.',
+    inputSchema: objeto({ id: texto }, ['id']),
+  },
+  {
+    name: 'dar_opinion',
+    description: 'Muestra al usuario tu opinión sobre el paso que has leído con leer_entrega.',
+    inputSchema: objeto({
+      id: texto,
+      veredicto: { type: 'string', enum: OPINIONES, description: 'bien: no has encontrado nada que corregir. con_reparos: sirve, pero convendría corregir algo. mal: no hace lo que se pidió o rompe algo' },
+      resumen: { ...texto, description: 'Tu conclusión en una o dos frases, y qué no has podido comprobar' },
+      hallazgos: {
+        type: 'array', description: 'Un problema concreto en cada uno, lo más grave primero. Vacío si no hay ninguno',
+        items: objeto({
+          gravedad: { type: 'string', enum: GRAVEDADES, description: 'grave: falla, pierde datos, es inseguro o no cumple el paso. leve: lo demás' },
+          texto: { ...texto, description: 'Qué pasa, en qué caso, y cómo corregirlo' },
+          archivo: { ...texto, description: 'Ruta relativa al proyecto' }, linea: { type: 'integer', minimum: 1, description: 'En la versión actual' },
+        }, ['gravedad', 'texto']),
+      },
+    }, ['id', 'veredicto', 'resumen', 'hallazgos']),
   },
   {
     name: 'tomar_paso',
@@ -247,6 +279,19 @@ function leerSugerencia(a: Args): Pick<Paso, 'sugerido'> {
   return { sugerido: v as Paso['sugerido'] };
 }
 
+/** Pone o quita la marca de crítico. Si el usuario ya decidió, se respeta. */
+function leerCritico(p: Paso, a: Args) {
+  if (a.critico === undefined || p.criticoElegido) return p;
+  const c = a.critico as Args;
+  if (!c || typeof c !== 'object') throw new Error('"critico" debe ser { riesgo, motivo }.');
+  const riesgo = cadena(c, 'riesgo');
+  if (riesgo === 'ninguno') delete p.critico;
+  else if (Object.hasOwn(RIESGOS, riesgo)) p.critico = { riesgo: riesgo as keyof typeof RIESGOS, motivo: cadena(c, 'motivo') };
+  else throw new Error(`"riesgo" debe ser uno de: ${Object.keys(RIESGOS).join(', ')}.`);
+  return p;
+}
+const contarCritico = (p: Paso) => p.critico ? `Paso CRÍTICO: ${p.critico.motivo || 'lo ha marcado el usuario'}` : '';
+
 /** Las reglas que esta sesión ya conoce. */
 let reglasVistas = '';
 function verReglas(): string {
@@ -260,11 +305,11 @@ function presentar({ a, sesion }: Llamada): string {
     throw new Error(`El plan NO se ha mostrado, porque no conocías las reglas actuales del proyecto. Ajústalo si hace falta y vuelve a llamar a presentar_plan.\n\n${verReglas()}`);
   }
   if (!Array.isArray(a.pasos) || !a.pasos.length) throw new Error('El plan necesita al menos un paso.');
-  const pasos: Paso[] = (a.pasos as Args[]).map(p => leerPrueba({
+  const pasos: Paso[] = (a.pasos as Args[]).map(p => leerCritico(leerPrueba({
     id: cadena(p, 'id'), titulo: cadena(p, 'titulo'), descripcion: cadena(p, 'descripcion'),
     comprobacion: cadena(p, 'comprobacion'), archivos: cadenas(p, 'archivos'), ...leerDependencias(p), ...leerSugerencia(p),
     estado: 'pendiente', revision: 1, esperando: false,
-  }, p));
+  }, p), p));
   const ids = new Set(pasos.map(p => p.id));
   if (ids.size !== pasos.length) throw new Error('Hay ids de paso repetidos.');
   for (const p of pasos) {
@@ -295,7 +340,7 @@ const ESTADOS: Record<Paso['estado'], string> = {
   en_desarrollo: 'en desarrollo', comprobando: 'comprobándose', revision: 'lo revisa el usuario', hecho: 'hecho', omitido: 'omitido, no lo hagas',
 };
 const describir = (p: Paso) => [
-  `## ${p.id}: ${p.titulo} (${ESTADOS[p.estado]})`, p.descripcion,
+  `## ${p.id}: ${p.titulo} (${ESTADOS[p.estado]})`, p.descripcion, contarCritico(p),
   p.comprobacion ? `Cómo se comprueba: ${p.comprobacion}` : '', p.comando ? `Comando de comprobación: ${p.comando}` : '',
   p.manual ? `El usuario mirará: ${p.manual.map(m => m.texto).join('; ')}` : '', p.archivos.length ? `Archivos: ${p.archivos.join(', ')}` : '',
   p.depende_de.length ? `Depende de: ${p.depende_de.join(', ')}` : '', p.resumen ? `Resultado: ${p.resumen}` : '',
@@ -365,7 +410,7 @@ const evaluar = ({ a, sesion }: Llamada) => conCerrojo(RAIZ, () => {
 /** Corta una espera para que la sesión evalúe antes. El encargo va detrás de la respuesta. */
 const antesEvaluar = (herramienta: string) => `Antes de seguir esperando, evalúa la reorganización que propone el usuario. Después vuelve a llamar a ${herramienta} con los mismos datos.`;
 
-const indicaciones = (p: Paso) => p.indicaciones ? `\nINDICACIONES DEL USUARIO para este paso (mandan sobre la descripción): ${p.indicaciones}` : '';
+const indicaciones = (p: Paso) => (p.critico ? `\n${contarCritico(p)}. Comprueba ese riesgo antes de entregarlo y cuenta en el resultado cómo lo has hecho.` : '') + (p.indicaciones ? `\nINDICACIONES DEL USUARIO para este paso (mandan sobre la descripción): ${p.indicaciones}` : '');
 
 /** Las copias pueden tardar: se hacen antes de tomar el cerrojo, y dentro solo se completa lo que falte. */
 function prepararAntes(id: string, puede: (plan: Plan, p: Paso) => boolean) {
@@ -483,13 +528,15 @@ const revisar = ({ a, sesion }: Llamada) => conCerrojo(RAIZ, () => {
   if (a.archivos !== undefined) paso.archivos = cadenas(a, 'archivos');
   if (a.comprobacion !== undefined) paso.comprobacion = cadena(a, 'comprobacion');
   leerPrueba(paso, a);
+  const respetado = a.critico !== undefined && paso.criticoElegido;
+  leerCritico(paso, a);
   if (a.depende_de !== undefined) Object.assign(paso, leerDependencias(a));
   Object.assign(paso, leerSugerencia(a));
   if (a.archivos !== undefined || a.depende_de !== undefined) comprobarArchivos(plan.pasos, previos);
   if (paso.comprobacion && (paso.archivos.length || a.archivos !== undefined)) delete paso.porCompletar;
   reiniciar(paso);
   guardarPlan(RAIZ, plan);
-  return 'Paso revisado. Vuelve a llamar a solicitar_aprobacion.';
+  return `Paso revisado.${respetado ? ' La marca de crítico no cambia, porque la ha decidido el usuario.' : ''} Vuelve a llamar a solicitar_aprobacion.`;
 });
 
 /** Entrega el resultado. Si el usuario quiso revisarlo, espera a que lo apruebe o pida correcciones. */
@@ -580,6 +627,76 @@ const tomar = ({ a, sesion }: Llamada) => prepararAntes(cadena(a, 'id'), (plan, 
   ].filter(Boolean).join('\n\n');
 });
 
+const MAX_DIFERENCIAS = 40_000;
+/** Los cambios del paso, hasta un tamaño razonable. Lo que no cabe se puede leer en el proyecto. */
+function contarCambios(plan: Plan, p: Paso): string {
+  if (!p.cambios) return `No hay registro de los archivos cambiados. Lee los previstos: ${p.archivos.join(', ') || 'no indicados'}`;
+  if (!p.cambios.length) return 'No se ha detectado ningún cambio en los archivos.';
+  let queda = MAX_DIFERENCIAS;
+  return p.cambios.map(c => {
+    const titulo = `## ${c.archivo} (${c.tipo}${c.anunciado ? '' : ', no estaba anunciado'})`;
+    if (c.tipo === 'nuevo') return `${titulo}\nLéelo entero.`;
+    if (c.tipo === 'borrado') return titulo;
+    const [antes, despues] = (['antes', 'despues'] as const).map(l => c.visible ? leerCopia(RAIZ, plan.id, p.id, l, c.archivo)?.datos : undefined);
+    if (!antes || !despues) return `${titulo}\nNo se guardó cómo era antes. Lee la versión actual.`;
+    if (antes.includes(0) || despues.includes(0)) return `${titulo}\nArchivo binario.`;
+    const d = diferencias(antes.toString('utf8'), despues.toString('utf8')) || 'Solo cambian los finales de línea.';
+    if (d.length > queda) return `${titulo}\nHay demasiados cambios para mostrarlos. Lee la versión actual.`;
+    queda -= d.length;
+    // La valla debe ser más larga que cualquier serie de comillas invertidas del código.
+    const valla = '`'.repeat(Math.max(3, ...[...d.matchAll(/`+/g)].map(m => m[0].length + 1)));
+    return `${titulo}\n${valla}diff\n${d}\n${valla}`;
+  }).join('\n\n');
+}
+
+/** La entrega de la que esta sesión puede opinar. */
+function entregaPara(id: string, sesion?: string): { plan: Plan; paso: Paso } {
+  const { plan, paso } = buscar(id);
+  if (paso.estado !== 'revision' || !paso.opinion || paso.opinion.ronda !== paso.ronda) throw new Error('El usuario ya no espera una segunda opinión de ese paso. Díselo y termina.');
+  if (paso.sesion && paso.sesion === sesion) throw new Error('Ese paso lo has hecho tú: la segunda opinión tiene que darla otra conversación.');
+  if (paso.opinion.estado !== 'pedida' && paso.opinion.sesion !== sesion) throw new Error('Otra conversación ya está revisando ese paso.');
+  return { plan, paso };
+}
+
+const leerEntrega = ({ a, sesion }: Llamada) => conCerrojo(RAIZ, () => {
+  const { plan, paso } = entregaPara(cadena(a, 'id'), sesion);
+  Object.assign(paso.opinion!, { estado: 'en_curso', sesion });
+  anotarLugar(plan, sesion);
+  guardarPlan(RAIZ, plan);
+  return [
+    `Da una segunda opinión sobre este paso, que ha hecho ${esDeHumano(paso) ? 'el usuario' : 'otra sesión'}. El usuario decidirá con ella si lo da por bueno.`,
+    'Busca errores de verdad: casos que fallan, lo que se pidió y no está, cosas que se han roto en otras partes del proyecto, datos que se pierden y problemas de seguridad. Lee también el código que usa lo que ha cambiado. No te fíes del resumen de quien lo hizo: compruébalo en el código.',
+    'No señales gustos ni supuestos que no puedas demostrar. Si no encuentras nada, dilo: es una respuesta válida. No edites archivos ni ejecutes comandos: solo lee. Al acabar llama a dar_opinion y termina.',
+    `# Plan: ${plan.titulo}`, plan.contexto ?? '', reglasDelProyecto(),
+    `# Paso "${paso.id}": ${paso.titulo}`, paso.descripcion, paso.critico ? `${contarCritico(paso)}. Mira primero ese riesgo.` : '', paso.indicaciones ? `Indicaciones del usuario: ${paso.indicaciones}` : '', paso.correcciones ? `Correcciones que pidió el usuario: ${paso.correcciones}` : '',
+    paso.comprobacion ? `Cómo se comprueba: ${paso.comprobacion}` : '',
+    `# Lo que dice quien lo hizo\n${paso.resumen ?? 'Nada.'}${paso.resultado ? `\nComprobación: ${paso.resultado}` : ''}`,
+    paso.prueba ? `# Comprobación automática\n${contarPrueba(paso.prueba)}${paso.prueba.estado !== 'bien' && paso.prueba.salida ? `\nFinal de su salida:\n${paso.prueba.salida}` : ''}` : '',
+    `# Cambios\n${contarCambios(plan, paso)}`,
+    plan.pasos.some(p => !terminado(p) && p !== paso) ? `# Lo que harán otros pasos; no lo eches en falta en este\n${plan.pasos.filter(p => !terminado(p) && p !== paso).map(p => `- ${p.titulo}: ${p.descripcion}`).join('\n')}` : '',
+  ].filter(Boolean).join('\n\n');
+});
+
+const opinar = ({ a, sesion }: Llamada) => conCerrojo(RAIZ, () => {
+  const { plan, paso } = entregaPara(cadena(a, 'id'), sesion);
+  if (paso.opinion!.estado === 'pedida') throw new Error('Antes lee la entrega con leer_entrega.');
+  const veredicto = cadena(a, 'veredicto'), lista = (a.hallazgos ?? []) as Args[];
+  if (!OPINIONES.includes(veredicto)) throw new Error(`"veredicto" debe ser uno de: ${OPINIONES.join(', ')}.`);
+  if (!Array.isArray(lista) || lista.some(h => !h || typeof h !== 'object')) throw new Error('"hallazgos" debe ser una lista.');
+  const hallazgos = lista.map(h => {
+    const gravedad = cadena(h, 'gravedad');
+    if (!GRAVEDADES.includes(gravedad)) throw new Error(`"gravedad" debe ser uno de: ${GRAVEDADES.join(', ')}.`);
+    const archivo = h.archivo === undefined ? undefined : cadena(h, 'archivo');
+    if (archivo && !dentro(RAIZ, archivo)) throw new Error(`"${archivo}" no es un archivo de este proyecto.`);
+    return { gravedad: gravedad as 'grave', texto: cadena(h, 'texto'), ...(archivo ? { archivo } : {}), ...(archivo && Number.isInteger(h.linea) && (h.linea as number) > 0 ? { linea: h.linea as number } : {}) };
+  });
+  // Un veredicto que no cuadra con la lista confundiría al usuario.
+  if (veredicto === 'bien' ? hallazgos.some(h => h.gravedad === 'grave') : !hallazgos.length) throw new Error(veredicto === 'bien' ? 'Con un hallazgo grave, el veredicto no puede ser "bien".' : `Con "${veredicto}" hay que indicar los hallazgos.`);
+  Object.assign(paso.opinion!, { estado: 'dada', veredicto, resumen: cadena(a, 'resumen'), hallazgos });
+  guardarPlan(RAIZ, plan);
+  return 'Opinión mostrada al usuario. Tu trabajo termina aquí: resúmela en el chat y no corrijas nada, aunque sepas cómo.';
+});
+
 /** El usuario quiere seguir el plan en esta conversación, que quizá no lo conoce. */
 const continuar = ({ sesion }: Llamada) => conCerrojo(RAIZ, () => {
   const plan = leerPlan(RAIZ);
@@ -642,7 +759,7 @@ async function pedirArchivos({ a, sesion, cancelada }: Llamada): Promise<string>
 const ACCIONES: Record<string, (l: Llamada) => string | Promise<string>> = {
   presentar_plan: presentar, solicitar_aprobacion: solicitar, revisar_paso: revisar, completar_paso: completar,
   pedir_archivos: pedirArchivos, entregar_guia: entregar, esperar_avances: esperar, tomar_paso: tomar,
-  continuar_plan: continuar, ver_reglas: verReglas, evaluar_reorganizacion: evaluar,
+  continuar_plan: continuar, ver_reglas: verReglas, evaluar_reorganizacion: evaluar, leer_entrega: leerEntrega, dar_opinion: opinar,
 };
 
 const enviar = (m: object) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n');

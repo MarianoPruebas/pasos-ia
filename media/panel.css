@@ -158,3 +158,10 @@ details { margin: 6px 0; }
 .ajuste { margin: 8px 0; }
 @media (prefers-reduced-motion: no-preference) { .orden-curso > .marca { animation: girar 2.4s linear infinite; } }
 .controles button:disabled { opacity: .5; cursor: default; background: none; }
+#ver-opinion { margin-left: auto; }
+.hallazgos li { margin: 6px 0; }
+.hallazgos p { margin: 2px 0; }
+.icono.critico { color: var(--vscode-charts-orange); }
+.caja .titulo .critico { vertical-align: -3px; margin-right: 4px; }
+.aviso-critico { align-items: flex-start; }
+.criticos { display: inline-flex; align-items: center; gap: 4px; margin-right: 8px; }

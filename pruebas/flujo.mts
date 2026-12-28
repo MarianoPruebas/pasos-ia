@@ -6,6 +6,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as readline from 'node:readline';
 import { AGENTE } from '#agente/agente';
+import { diferencias } from '../src/diferencias.ts';
+import { exportar } from '../src/exportar.ts';
 import { anotarPrueba, anunciado, atendido, guardarPlan, ordenar, leerPlan, reiniciar, sesionDelPaso, sinRecoger } from '../src/nucleo.ts';
 import { deshacerCambio, editar, verUltimoCambio } from '../src/edicion.ts';
 import { proponer, resolverPropuesta, verPropuesta } from '../src/propuesta.ts';
@@ -76,7 +78,7 @@ try {
   const inicio = JSON.parse((await hookCrudo(JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'A', cwd: raiz }))).s);
   assert.match(inicio.additionalContext, /llama a presentar_plan/);
   }
-  assert.equal((await A.rpc('tools/list')).result.tools.length, 11);
+  assert.equal((await A.rpc('tools/list')).result.tools.length, 13);
 
   if (COPILOT) { // Los modelos que editan con parches no dan "path"
   const parche = (...l: string[]) => hook('A', 'Edit', ['*** Begin Patch', ...l, '+x', '*** End Patch'].join('\n') as any);
@@ -694,6 +696,97 @@ try {
     assert.match((await U.usar('revisar_paso', { id: 'c', titulo: 'C4' })).t, /PLAN EDITADO/); // antes se entera del cambio
     assert.equal((await U.usar('revisar_paso', { id: 'c', titulo: 'C4' })).e, false);
     assert.throws(deshaz, /ya no se puede deshacer/);
+  }
+  { // Segunda opinión
+    assert.equal(diferencias('a\r\nb\n', 'a\nb\n'), '');
+    assert.equal(diferencias('', 'x'), '@@ antes línea 1, ahora línea 1 @@\n+x');
+    const mil = Array.from({ length: 1000 }, (_, i) => 'l' + i), otras = [...mil];
+    otras[10] = 'X'; otras.splice(900, 1);
+    assert.equal(diferencias(mil.join('\n'), otras.join('\n')), '@@ antes línea 8, ahora línea 8 @@\n l7\n l8\n l9\n-l10\n+X\n l11\n l12\n l13\n@@ antes línea 898, ahora línea 898 @@\n l897\n l898\n l899\n-l900\n l901\n l902\n l903');
+    const O = sesion('O'), P = sesion('P'), Q = sesion('Q');
+    for (const p of plan().pasos) if (p.estado === 'en_desarrollo') orden(p.id, 'reasignar');
+    fs.writeFileSync(path.join(raiz, 'op.ts'), 'uno\ndos\n');
+    assert.equal((await O.usar('presentar_plan', { titulo: 'opinión', contexto: 'usa sqlite', pasos: [def('o1', [], ['op.ts', 'op2.ts']), def('o2', ['o1'])] })).e, false);
+    assert.equal(orden('o1', 'opinar'), false, 'todavía no hay nada que revisar');
+    orden('o1', 'aceptar', { ejecutor: 'agente', revisar: true, comando: '' });
+    await O.usar('solicitar_aprobacion', { id: 'o1' });
+    fs.writeFileSync(path.join(raiz, 'op.ts'), 'uno\ntres\n');
+    fs.writeFileSync(path.join(raiz, 'op2.ts'), 'nuevo');
+    const primera = O.usar('completar_paso', { id: 'o1', resumen: 'hecho o1', resultado: 'ok' });
+    await espera(900);
+    assert.match((await P.usar('leer_entrega', { id: 'o1' })).t, /ya no espera/, 'solo si el usuario la pide');
+    assert.equal(orden('o1', 'opinar'), true);
+    assert.match((await O.usar('leer_entrega', { id: 'o1' })).t, /lo has hecho tú/);
+    assert.match((await P.usar('dar_opinion', { id: 'o1', veredicto: 'bien', resumen: 'r', hallazgos: [] })).t, /Antes lee/);
+    const leida = await P.usar('leer_entrega', { id: 'o1' });
+    assert.equal(leida.e, false, leida.t);
+    assert.match(leida.t, /usa sqlite[^]*desc o1[^]*hecho o1[^]*op\.ts \(modificado\)[^]*-dos\n\+tres[^]*op2\.ts \(nuevo\)\nLéelo entero[^]*- o2: desc o2/);
+    assert.deepEqual([paso('o1').opinion!.estado, paso('o1').opinion!.sesion], ['en_curso', 'P']);
+    assert.deepEqual([await P.puede(), await P.puede('Bash', { command: 'ls' })], [false, false], 'quien revisa no toca nada');
+    assert.match((await Q.usar('leer_entrega', { id: 'o1' })).t, /Otra conversación/);
+    const opina = (x: object) => P.usar('dar_opinion', { id: 'o1', veredicto: 'mal', resumen: 'falta algo', hallazgos: [{ gravedad: 'grave', texto: 'no guarda', archivo: 'op.ts', linea: 2 }], ...x });
+    assert.match((await opina({ veredicto: 'bien' })).t, /grave/);
+    assert.match((await opina({ hallazgos: [] })).t, /indicar los hallazgos/);
+    assert.match((await opina({ hallazgos: [{ gravedad: 'grave', texto: 'x', archivo: '../fuera.ts' }] })).t, /no es un archivo/);
+    assert.equal((await opina({})).e, false);
+    assert.deepEqual([paso('o1').estado, paso('o1').opinion!.veredicto, paso('o1').opinion!.hallazgos], ['revision', 'mal', [{ gravedad: 'grave', texto: 'no guarda', archivo: 'op.ts', linea: 2 }]]);
+    assert.match(exportar(plan()), /Segunda opinión:\*\* falta algo[^]*`op\.ts:2`: no guarda/);
+    // Al corregir, la opinión anterior ya no vale, y se puede pedir otra
+    orden('o1', 'corregir', { comentario: 'guarda' });
+    assert.match((await primera).t, /CORRECCIONES/);
+    assert.equal(paso('o1').opinion, undefined);
+    assert.match((await opina({})).t, /ya no espera/);
+    const segunda = O.usar('completar_paso', { id: 'o1', resumen: 'corregido', resultado: 'ok' });
+    await espera(900);
+    orden('o1', 'opinar');
+    assert.equal((await Q.usar('leer_entrega', { id: 'o1' })).e, false);
+    // El usuario no tiene por qué esperarla
+    orden('o1', 'aprobar');
+    assert.match((await segunda).t, /por bueno/);
+    assert.match((await Q.usar('dar_opinion', { id: 'o1', veredicto: 'bien', resumen: 'r', hallazgos: [] })).t, /ya no espera/);
+  }
+  { // Pasos críticos
+    const K = sesion('K'), T = sesion('T'), c = (riesgo: string, motivo = 'se pierden los pedidos') => ({ critico: { riesgo, motivo } });
+    const mio = (e: object) => editar(raiz, { plan: plan().id, revisiones: Object.fromEntries(plan().pasos.map(p => [p.id, p.revision])), ...e } as any);
+    const presenta = (x: object) => K.usar('presentar_plan', { titulo: 'críticos', contexto: 'c', pasos: [{ ...def('k1'), ...x }, def('k2'), { ...def('k3'), ...c('dinero', 'cobra dos veces') }] });
+    assert.match((await presenta(c('susto'))).t, /"riesgo" debe ser uno de/);
+    assert.match((await presenta(c('ninguno'))).t, /Plan mostrado/);
+    assert.equal(paso('k1').critico, undefined);
+    assert.equal((await presenta({ critico: { riesgo: 'datos' } })).e, true, 'el motivo es obligatorio');
+    assert.equal((await presenta(c('datos'))).e, false);
+    assert.deepEqual([paso('k1').critico, paso('k2').critico], [{ riesgo: 'datos', motivo: 'se pierden los pedidos' }, undefined]);
+    // El agente puede cambiarla hasta que el usuario decide
+    await K.usar('revisar_paso', { id: 'k1', ...c('ninguno', 'ya no toca datos') });
+    assert.equal(paso('k1').critico, undefined);
+    await K.usar('revisar_paso', { id: 'k1', ...c('seguridad', 'expone claves') });
+    mio({ tipo: 'marcar', id: 'k2', critico: true, motivo: ' lo usa  todo el mundo ' });
+    mio({ tipo: 'marcar', id: 'k1', critico: false });
+    assert.deepEqual([paso('k1').critico, paso('k2').critico], [undefined, { motivo: 'lo usa todo el mundo' }]);
+    const t = (await K.usar('revisar_paso', { id: 'k1', ...c('datos') })).t;
+    assert.match(t, /PLAN EDITADO[^]*"k2" como crítico: lo usa todo el mundo[^]*"k1" no es crítico[^]*Paso CRÍTICO: lo usa todo el mundo/);
+    assert.match((await K.usar('revisar_paso', { id: 'k1', ...c('datos') })).t, /la ha decidido el usuario/);
+    assert.equal(paso('k1').critico, undefined);
+    assert.match(exportar(plan()), /k2 \(crítico\)[^]*\*\*Paso crítico\*\*: lo usa todo el mundo/);
+    // Unir junta los motivos y dividir marca las dos partes; deshacer lo devuelve
+    const datos = { titulo: 'Junto', descripcion: 'd', comprobacion: 'c', archivos: ['junto.ts'] };
+    mio({ tipo: 'unir', id: 'k3', con: 'k2', datos });
+    assert.deepEqual(paso('k3').critico, { riesgo: 'dinero', motivo: 'cobra dos veces; lo usa todo el mundo' });
+    mio({ tipo: 'dividir', id: 'k3', partes: [datos, { ...datos, titulo: 'Resto' }], seguidas: true });
+    assert.deepEqual(paso('resto').critico, paso('k3').critico);
+    mio({ tipo: 'marcar', id: 'k3', critico: false });
+    deshacerCambio(raiz, plan().id, plan().ultimoCambio!.cuando);
+    assert.ok(paso('k3').critico);
+    // Quien lo hace y quien lo revisa saben cuál es el riesgo
+    await K.usar('esperar_avances').catch(() => 0);
+    orden('k3', 'aceptar', { ejecutor: 'sesion', revisar: true, comando: '' });
+    assert.match((await T.usar('tomar_paso', { id: 'k3' })).t, /CRÍTICO: cobra dos veces/);
+    assert.throws(() => mio({ tipo: 'marcar', id: 'k3', critico: false }), /ya no se puede editar/);
+    const fin = T.usar('completar_paso', { id: 'k3', resumen: 'r', resultado: 'ok' });
+    await espera(900);
+    orden('k3', 'opinar');
+    assert.match((await K.usar('leer_entrega', { id: 'k3' })).t, /CRÍTICO: cobra dos veces[^]*Mira primero ese riesgo/);
+    orden('k3', 'aprobar');
+    await fin;
   }
   console.log('OK: servidores y hook de ' + AGENTE.producto);
 } finally {

@@ -27,7 +27,7 @@ export function leerHistorial(raiz: string): Archivado[] {
 }
 
 export function archivar(raiz: string, plan: Plan) {
-  for (const p of plan.pasos) { p.esperando = false; delete p.peticion; delete p.denegado; }
+  for (const p of plan.pasos) { p.esperando = false; delete p.peticion; delete p.denegado; if (p.opinion?.estado !== 'dada') delete p.opinion; }
   delete plan.propuesta;
   delete plan.ultimoCambio;
   fs.mkdirSync(carpeta(raiz), { recursive: true });

@@ -11,6 +11,7 @@ export type Edicion = { plan: string; /** Las que veía el usuario. */ revisione
   | { tipo: 'unir'; id: string; con: string; datos: Textos }
   | { tipo: 'adelantar'; id: string; /** Paso que ahora irá después. */ a: string }
   | { tipo: 'quitar'; id: string }
+  | { tipo: 'marcar'; id: string; critico: boolean; motivo?: string }
 );
 
 /** Los antecesores de cada paso; undefined si hay un ciclo. */
@@ -190,6 +191,9 @@ export function editar(raiz: string, e: Edicion): { id: string; /** El plan ya h
         }
         if (e.seguidas) esperarA(segunda, [foco.id], 'es la continuación de ese paso');
         if (foco.sugerido) segunda.sugerido = foco.sugerido;
+        // No se sabe en qué parte queda el riesgo.
+        if (foco.critico) segunda.critico = { ...foco.critico };
+        if (foco.criticoElegido) segunda.criticoElegido = true;
         // La comprobación original pasa a la segunda parte, igual que en el formulario.
         Object.assign(segunda, { ...(foco.comando ? { comando: foco.comando } : {}), ...(foco.manual ? { manual: foco.manual } : {}) });
         delete foco.comando;
@@ -217,6 +221,8 @@ export function editar(raiz: string, e: Edicion): { id: string; /** El plan ya h
           noEsperarA(p, otro.id);
         }
         if (foco.sugerido !== otro.sugerido) delete foco.sugerido;
+        if (otro.critico) foco.critico = foco.critico ? { ...foco.critico, motivo: [...new Set([foco.critico.motivo, otro.critico.motivo])].filter(Boolean).join('; ') } : otro.critico;
+        if (otro.criticoElegido) foco.criticoElegido = true;
         if (!otro.anadido) delete foco.anadido;
         delete foco.deshecho;
         retirar(plan, otro);
@@ -248,6 +254,14 @@ export function editar(raiz: string, e: Edicion): { id: string; /** El plan ya h
         nota = `Ha quitado "${foco.id}".`;
         break;
       }
+      case 'marcar': {
+        foco = editable(e.id);
+        const motivo = (e.motivo ?? '').replace(/\s+/g, ' ').trim();
+        if (e.critico) foco.critico = { motivo }; else delete foco.critico;
+        foco.criticoElegido = true;
+        nota = e.critico ? `Ha marcado "${foco.id}" como crítico${motivo ? `: ${motivo}` : ''}.` : `Ha decidido que "${foco.id}" no es crítico.`;
+        break;
+      }
       default: throw new Error('Edición desconocida.');
     }
     if (!plan.pasos.length) throw new Error('El plan necesita al menos un paso.');
@@ -263,7 +277,7 @@ export function editar(raiz: string, e: Edicion): { id: string; /** El plan ya h
     (plan.ediciones ??= []).push(nota);
     plan.editado = true;
     const titulo = antesDe.find(p => p.id === foco.id)?.titulo ?? foco.titulo;
-    recordar(plan, antesDe, `${{ modificar: 'editar', anadir: 'añadir', dividir: 'dividir', unir: 'unir', adelantar: 'adelantar', quitar: 'quitar' }[e.tipo]} «${titulo}»`);
+    recordar(plan, antesDe, `${{ modificar: 'editar', anadir: 'añadir', dividir: 'dividir', unir: 'unir', adelantar: 'adelantar', quitar: 'quitar', marcar: 'cambiar la marca de' }[e.tipo]} «${titulo}»`);
     guardarPlan(raiz, plan);
     return { id: plan.pasos.includes(foco) ? foco.id : plan.pasos[0].id, terminado: estabaTerminado };
   });

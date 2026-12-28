@@ -346,7 +346,7 @@ exports.run = async () => {
           db.close();
           const con = vscode.commands.executeCommand;
           Object.defineProperty(vscode.commands, 'executeCommand', { configurable: true, value: async (c, ...x) => {
-            if (c !== 'vscode.open') return con.call(vscode.commands, c, ...x);
+            if (c !== 'vscode.open' || x[0].scheme !== 'agent-host-session') return con.call(vscode.commands, c, ...x);
             pedidas.push(x[0].toString()); await alAbrir?.();
           } });
         } else {
@@ -400,12 +400,44 @@ exports.run = async () => {
         api.decidirPropuesta(pl, x().n, 'aplicar');
         assert.deepEqual([x(), api.vista().plan.pasos.map(p => p.id + '<' + p.depende_de)], [undefined, ['r1<', 'r3<r1', 'r2<r3']]);
         await usar('H2', 'esperar_avances'); // recoge el cambio
+        // Segunda opinión: abre otra conversación con el encargo, y su sesión y sus hallazgos se pueden abrir
+        await decide('r1', 'aceptar', { ejecutor: 'agente', revisar: true, comando: '' });
+        await usar('H2', 'solicitar_aprobacion', { id: 'r1' });
+        fs.writeFileSync(path.join(raiz, 'r1.ts'), 'a\nb\nc');
+        const entregada = usar('H2', 'completar_paso', { id: 'r1', resumen: 'r', resultado: 'pasa' });
+        await espera(900);
+        const n = abiertas.length;
+        await decide('r1', 'opinar');
+        assert.equal(de('r1').opinion.estado, 'pedida');
+        const texto = await encargo(n);
+        assert.ok(texto.includes(AGENTE.herramienta('leer_entrega')) && texto.includes('r1'), texto);
+        await assert.rejects(api.verSesion('r1', false, true), /no tiene una conversación/);
+        await usar('OTRA', 'leer_entrega', { id: 'r1' });
+        await usar('OTRA', 'dar_opinion', { id: 'r1', veredicto: 'con_reparos', resumen: 'casi', hallazgos: [{ gravedad: 'leve', texto: 'x', archivo: 'r1.ts', linea: 3 }, { gravedad: 'leve', texto: 'y' }] });
+        assert.deepEqual([de('r1').opinion.estado, de('r1').opinion.sesion], ['dada', 'OTRA']);
+        await api.verHallazgo('r1', 0);
+        assert.deepEqual([path.basename(vscode.window.activeTextEditor.document.fileName), vscode.window.activeTextEditor.selection.active.line], ['r1.ts', 2]);
+        await assert.rejects(api.verHallazgo('r1', 1), /no existe/);
+        await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+        await decide('r1', 'aprobar');
+        await entregada;
       }
       // Editar el plan
       await usar('H2', 'presentar_plan', { titulo: 'Editable', contexto: 'c', pasos: [def('e1'), def('e2', ['e1'])] });
       await espera(700);
       const rev = () => Object.fromEntries(api.vista().plan.pasos.map(p => [p.id, p.revision]));
       const edita = (e, n) => api.editarPlan({ plan: api.vista().plan.id, revisiones: rev(), ...e }, n);
+      { // Marcar un paso como crítico desde el menú
+        const libre = api.vista().plan.pasos.find(p => p.editable).id, pide = vscode.window.showInputBox;
+        const marca = async v => { vscode.window.showInputBox = async () => v; await api.marcarPaso(libre); return de(libre).critico; };
+        assert.equal(await marca(undefined), undefined, 'Escape no marca nada');
+        assert.deepEqual(await marca('se pierde todo'), { motivo: 'se pierde todo' });
+        assert.equal(await marca('no se pregunta al quitarla'), undefined);
+        assert.deepEqual(await marca(''), { motivo: '' });
+        await marca();
+        vscode.window.showInputBox = pide;
+        await usar('H2', 'esperar_avances'); // recoge los cambios
+      }
       const datos = { titulo: 'E1 nuevo', descripcion: 'd', comprobacion: 'c', archivos: ['e1.ts'] };
       await edita({ tipo: 'modificar', id: 'e1', datos, depende_de: [] }, 1);
       assert.deepEqual([de('e1').titulo, de('e1').editable, api.vista().plan.ediciones.length], ['E1 nuevo', true, 1]);
@@ -558,9 +590,76 @@ exports.run = async () => {
     globalThis.fetch = fetchReal;
     vscode.window.showInformationMessage = async (m, o, b) => b;
 
+    { // Revisar instalación
+      const malos = async () => (await api.puntosDe(raiz)).filter(p => p.estado === 'mal').map(p => p.arreglo ?? p.texto);
+      const conf = COPILOT ? '.github/hooks/stepnod-copilot.json' : '.claude/settings.local.json', abs = f => path.join(raiz, f);
+      globalThis.fetch = async () => Response.json({ tag_name: 'v0.0.1', html_url: '', assets: [] });
+      const sano = await api.puntosDe(raiz);
+      assert.deepEqual(await malos(), [], JSON.stringify(sano));
+      for (const t of [/^Node\.js v/, /servidor del plan arranca/, /control bloquea/]) assert.ok(sano.some(p => p.estado === 'bien' && t.test(p.texto)), String(t));
+      assert.ok(!api.informe(sano).toLowerCase().includes(raiz.toLowerCase()) && !/[a-z]:[\\/]/i.test(api.informe(sano)), 'el informe no identifica el proyecto');
+      const elegir = vscode.window.showQuickPick, vistos = [];
+      // Pulsa el arreglo pedido la primera vez y cierra la segunda
+      const arregla = async cual => {
+        let n = 0;
+        vscode.window.showQuickPick = async (filas, o) => { vistos.push(o.title); return n++ ? undefined : filas.find(f => f.punto?.arreglo === cual); };
+        await orden('revisar');
+        vscode.window.showQuickPick = elegir;
+        assert.equal(n, 2, 'vuelve a revisar');
+      };
+      // Configuración borrada a mano y programas cambiados
+      if (COPILOT) fs.rmSync(abs(conf));
+      else { const aj = leer(conf); aj.hooks.PreToolUse.length = 1; aj.disabledMcpjsonServers = ['pasos', 'ajeno']; fs.writeFileSync(abs(conf), JSON.stringify(aj)); }
+      const m = leer('.mcp.json'); delete m.mcpServers[AGENTE.servidor]; fs.writeFileSync(abs('.mcp.json'), JSON.stringify(m));
+      fs.writeFileSync(abs(C + '/bin/hook.cjs'), '');
+      assert.deepEqual(await malos(), ['conectar', 'conectar']);
+      await arregla('conectar');
+      assert.deepEqual([await malos(), vistos], [[], [AGENTE.producto + ': 2 problemas', AGENTE.producto + ': todo lo necesario funciona']]);
+      assert.deepEqual(Object.keys(leer('.mcp.json').mcpServers), ['otro', AGENTE.servidor]);
+      if (!COPILOT) assert.deepEqual([leer(conf).hooks.PreToolUse.length, leer(conf).disabledMcpjsonServers], [2, ['ajeno']], 'conserva lo ajeno');
+      // JSON roto: se dice, y nada más falla
+      const bueno = fs.readFileSync(abs('.mcp.json'));
+      fs.writeFileSync(abs('.mcp.json'), '{');
+      assert.deepEqual(await malos(), ['.mcp.json no contiene JSON válido. Corrígelo y vuelve a intentarlo.']);
+      fs.writeFileSync(abs('.mcp.json'), bueno);
+      // Restos de la versión provisional
+      const conRestos = leer('.mcp.json'); conRestos.mcpServers['pasos-copilot'] = { command: 'node' };
+      fs.writeFileSync(abs('.mcp.json'), JSON.stringify(conRestos));
+      fs.mkdirSync(abs('.pasos-copilot/bin'), { recursive: true }); fs.writeFileSync(abs('.pasos-copilot/bin/hook.cjs'), '');
+      fs.mkdirSync(abs('.github/hooks'), { recursive: true }); fs.writeFileSync(abs('.github/hooks/pasos-copilot.json'), '{}');
+      assert.deepEqual(await malos(), ['quitarRestos']);
+      const w = vscode.window.showWarningMessage, detalle = [];
+      vscode.window.showWarningMessage = async (t, o) => { detalle.push(o.detail); };
+      vscode.window.showQuickPick = async filas => filas.find(f => f.punto?.arreglo === 'quitarRestos');
+      await orden('revisar');
+      assert.match(detalle[0], /papelera[^]*\.pasos-copilot[^]*\.mcp\.json/);
+      assert.ok(fs.existsSync(abs('.pasos-copilot')), 'cancelar no quita nada');
+      vscode.window.showWarningMessage = async () => 'Quitar';
+      await arregla('quitarRestos');
+      vscode.window.showWarningMessage = w;
+      assert.deepEqual([await malos(), fs.existsSync(abs('.pasos-copilot')), fs.existsSync(abs('.github/hooks/pasos-copilot.json')), Object.keys(leer('.mcp.json').mcpServers)], [[], false, false, ['otro', AGENTE.servidor]]);
+      if (!COPILOT) { try { fs.rmdirSync(abs('.github/hooks')); fs.rmdirSync(abs('.github')); } catch { /* no estaba vacía */ } }
+      // La otra versión, y el control en pausa
+      const otra = COPILOT ? '.pasos' : '.stepnod-copilot';
+      fs.mkdirSync(abs(otra + '/bin'), { recursive: true }); fs.writeFileSync(abs(otra + '/bin/hook.cjs'), '');
+      assert.match((await malos())[0], /también tiene activado/);
+      fs.rmSync(abs(otra), { recursive: true });
+      await orden('pausa');
+      assert.ok((await api.puntosDe(raiz)).some(p => p.arreglo === 'reanudar'));
+      await arregla('reanudar');
+      assert.equal(api.vista().pausa, false);
+      if (!COPILOT) {
+        const aj = leer(conf); fs.writeFileSync(abs(conf), JSON.stringify({ ...aj, disableAllHooks: true }));
+        assert.match((await malos())[0], /hooks de Claude Code están apagados/);
+        fs.writeFileSync(abs(conf), JSON.stringify(aj));
+      }
+      globalThis.fetch = fetchReal;
+    }
+
     await orden('pausa');
     assert.equal(api.vista().pausa, true);
     await orden('desactivar');
+    assert.ok((await api.puntosDe(raiz)).some(p => p.arreglo === 'activar'));
     assert.equal(fs.existsSync(path.join(raiz, '.github')), false, 'no deja carpetas vacías');
     assert.deepEqual([leer('.claude/settings.local.json').hooks.PreToolUse.length, leer('.claude/settings.local.json').permissions.allow], [1, ['Bash(ls)']]);
     assert.deepEqual(Object.keys(leer('.mcp.json').mcpServers), ['otro']);

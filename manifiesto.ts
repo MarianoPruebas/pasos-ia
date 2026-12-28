@@ -43,6 +43,11 @@ export const MANIFIESTO = {
         category: AGENTE.producto
       },
       {
+        command: `${AGENTE.prefijo}.revisar`,
+        title: 'Revisar instalación',
+        category: AGENTE.producto
+      },
+      {
         command: `${AGENTE.prefijo}.verPlan`,
         title: 'Ver plan',
         category: AGENTE.producto
@@ -153,7 +158,7 @@ export const MANIFIESTO = {
       {
         view: `${AGENTE.prefijo}.lista`,
         when: `${AGENTE.prefijo}.activo`,
-        contents: `Todavía no hay un plan. Abre una conversación nueva de ${AGENTE.programa} y pídele un desarrollo.`
+        contents: `Todavía no hay un plan. Abre una conversación nueva de ${AGENTE.programa} y pídele un desarrollo.\n¿No aparece? [Revisar instalación](command:${AGENTE.prefijo}.revisar)`
       },
       {
         view: `${AGENTE.prefijo}.historial`,
@@ -176,6 +181,11 @@ export const MANIFIESTO = {
           command: `${AGENTE.prefijo}.reglas`,
           when: `view == ${AGENTE.prefijo}.lista && ${AGENTE.prefijo}.activo`,
           group: '1'
+        },
+        {
+          command: `${AGENTE.prefijo}.revisar`,
+          when: `view == ${AGENTE.prefijo}.lista`,
+          group: '2'
         }
       ],
       'view/item/context': [

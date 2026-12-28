@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import type { Punto } from '../../src/diagnostico';
 import { idEnVsCode } from './sesiones';
 
 /** Abre un chat de Copilot con el encargo escrito, sin enviarlo. Devuelve false si no se puede. */
@@ -25,3 +26,11 @@ export async function abrirSesionExistente(sesion: string, almacen: string): Pro
 /** VS Code no da un tipo público a las pestañas de chat: son las que no tienen ninguno de los conocidos. */
 export const esConversacion = (t?: vscode.Tab) => !!t?.input && ![vscode.TabInputText, vscode.TabInputTextDiff, vscode.TabInputCustom, vscode.TabInputWebview,
   vscode.TabInputNotebook, vscode.TabInputNotebookDiff, vscode.TabInputTerminal].some(c => t.input instanceof c);
+
+/** Lo que "Revisar instalación" mira de Copilot. */
+export async function revisarAgente(_raiz: string): Promise<Punto[]> {
+  const chat = vscode.workspace.getConfiguration('chat'), hay = (await vscode.commands.getCommands(true)).includes('workbench.action.openChat');
+  if (!hay || chat.get('disableAIFeatures') === true) return [{ estado: 'mal', texto: 'El chat de VS Code no está disponible', como: 'Actualiza VS Code y comprueba que no tienes activado el ajuste "chat.disableAIFeatures".' }];
+  return [{ estado: 'bien', texto: `Chat de VS Code ${vscode.version}` },
+    ...(chat.get('useHooks') === false ? [{ estado: 'mal', texto: 'Los hooks del chat están apagados', como: 'Sin ellos no se bloquea nada. Activa el ajuste "chat.useHooks".' } as const] : [])];
+}

@@ -39,6 +39,14 @@ export function actualizar(raiz: string, dist: string) {
   if (fs.existsSync(rutaHooks(raiz))) guardarJson(rutaHooks(raiz), NUESTROS); // si no está, el usuario lo quitó a mano
 }
 
+/** Qué falta en la configuración para que Copilot use el control. */
+export function revisarConexion(raiz: string): string[] {
+  const faltan: string[] = [];
+  if (!leerJson(rutaMcp(raiz)).mcpServers?.[SERVIDOR]) faltan.push('falta el servidor en .mcp.json');
+  if (JSON.stringify(leerJson(rutaHooks(raiz))) !== JSON.stringify(NUESTROS)) faltan.push(`falta el control en ${HOOKS}`);
+  return faltan;
+}
+
 export function conectar(raiz: string, dist: string) {
   const mcp = leerJson(rutaMcp(raiz)); // antes de escribir nada, por si es inválido
   copiarScripts(raiz, dist);

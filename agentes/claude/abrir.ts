@@ -1,4 +1,7 @@
+import * as os from 'node:os';
 import * as vscode from 'vscode';
+import type { Punto } from '../../src/diagnostico';
+import { hooksApagados } from './conexion';
 
 /** Abre una pestaña de Claude Code con el encargo escrito, sin enviarlo. Devuelve false si no se puede. */
 export async function abrirConversacion(encargo: string): Promise<boolean> {
@@ -14,3 +17,13 @@ export async function abrirSesionExistente(sesion: string, _almacen: string): Pr
 }
 
 export const esConversacion = (t?: vscode.Tab) => t?.input instanceof vscode.TabInputWebview && /claude/i.test(t.input.viewType);
+
+/** Lo que "Revisar instalación" mira de Claude Code. */
+export async function revisarAgente(raiz: string): Promise<Punto[]> {
+  const e = vscode.extensions.getExtension('anthropic.claude-code'), apagados = hooksApagados(raiz, os.homedir());
+  return [
+    e ? { estado: 'bien', texto: `Claude Code ${e.packageJSON.version}` }
+      : { estado: 'aviso', texto: 'La extensión Claude Code no está instalada en este VS Code', como: 'Instálala desde la vista de Extensiones. Si usas Claude Code en una terminal, el control funciona igual, pero no se podrán abrir sus conversaciones desde el diagrama.' },
+    ...(apagados ? [{ estado: 'mal', texto: 'Los hooks de Claude Code están apagados', como: `Sin ellos no se bloquea nada. Quita "disableAllHooks" de ${apagados}.` } as const] : []),
+  ];
+}
