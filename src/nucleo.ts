@@ -130,6 +130,8 @@ export interface Plan {
   manual?: boolean;
   /** Por qué el agente presentó todo el trabajo en un solo paso. */
   unPaso?: string;
+  /** Markdown del proyecto con la especificación de la que parte. */
+  spec?: string;
   /** Sesiones que no están en VS Code, sino en una terminal. */
   terminales?: string[];
   /** El usuario cambió el plan en el diagrama. ediciones: lo que el agente aún no sabe. */

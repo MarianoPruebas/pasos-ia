@@ -12,6 +12,7 @@ import { anotarPrueba, anunciado, atendido, guardarPlan, ordenar, leerPlan, rein
 import { deshacerCambio, editar, verUltimoCambio } from '../src/edicion.ts';
 import { archivarActual, crearManual, leerPasos } from '../src/manual.ts';
 import { leerHistorial } from '../src/historial.ts';
+import { archivoSpec, encargoSpec, ponerSpec, rutaSpec } from '../src/spec.ts';
 import { proponer, resolverPropuesta, verPropuesta } from '../src/propuesta.ts';
 
 const dist = path.join(import.meta.dirname, '..', 'salida', AGENTE.paquete, 'dist');
@@ -27,6 +28,11 @@ for (const f of ['servidor.cjs', 'hook.cjs']) fs.copyFileSync(path.join(dist, f)
 const espera = (ms: number) => new Promise(r => setTimeout(r, ms));
 const plan = () => leerPlan(raiz)!;
 const paso = (id: string) => plan().pasos.find(p => p.id === id)!;
+/** Espera a que el paso llegue a ese estado: con el equipo cargado, un tiempo fijo no basta. */
+const enEstado = async (id: string, estado: string) => {
+  for (let i = 0; i < 150 && paso(id).estado !== estado; i++) await espera(100);
+  assert.equal(paso(id).estado, estado);
+};
 const orden = (id: string, accion: string, x = {}) => ordenar(raiz, { plan: plan().id, id, revision: paso(id).revision, accion, ...x } as any);
 const def = (id: string, depende_de: string[] = [], archivos: string[] = []) => ({ id, titulo: id, descripcion: 'desc ' + id, comprobacion: 'prueba ' + id, archivos, depende_de: depende_de.map(d => ({ id: d, motivo: 'usa ' + d })) });
 
@@ -745,7 +751,7 @@ try {
     fs.writeFileSync(path.join(raiz, 'op.ts'), 'uno\ntres\n');
     fs.writeFileSync(path.join(raiz, 'op2.ts'), 'nuevo');
     const primera = O.usar('completar_paso', { id: 'o1', resumen: 'hecho o1', resultado: 'ok' });
-    await espera(900);
+    await enEstado('o1', 'revision');
     assert.match((await P.usar('leer_entrega', { id: 'o1' })).t, /ya no espera/, 'solo si el usuario la pide');
     assert.equal(orden('o1', 'opinar'), true);
     assert.match((await O.usar('leer_entrega', { id: 'o1' })).t, /lo has hecho tú/);
@@ -894,6 +900,61 @@ try {
     assert.deepEqual(plan().pasos.map(p => p.depende_de), [[], []]);
     for (const p of plan().pasos) orden(p.id, 'omitir');
     assert.equal((await N.usar('presentar_plan', otro)).e, false);
+  }
+  { // Partir de una SPEC: el plan guarda su ruta, y la recibe quien hace, revisa o continúa un paso
+    const S = sesion('SP1'), T = sesion('SP2'), O = sesion('SP3');
+    fs.mkdirSync(path.join(raiz, 'docs'), { recursive: true });
+    for (const f of ['docs/spec ñ.md', 'docs/otra.MD', 'docs/nota.txt']) fs.writeFileSync(path.join(raiz, f), '# x');
+    fs.mkdirSync(path.join(raiz, 'docs/carpeta.md'));
+    assert.equal(rutaSpec(raiz, path.join(raiz, 'docs', 'spec ñ.md')), 'docs/spec ñ.md');
+    assert.equal(rutaSpec(raiz, 'docs\\otra.MD'), 'docs/otra.MD');
+    for (const [f, error] of [['../fuera.md', /no está dentro/], ['docs/nota.txt', /debe ser un archivo Markdown/], ['docs/no.md', /No existe/], ['docs/carpeta.md', /No existe/]] as const) assert.throws(() => rutaSpec(raiz, f), error);
+    assert.ok(encargoSpec('docs/spec ñ.md').includes(AGENTE.herramienta('presentar_plan')) && encargoSpec('docs/spec ñ.md').includes('"docs/spec ñ.md"'));
+
+    const deSpec = { titulo: 'Con SPEC', contexto: 'c', pasos: [def('s1', [], ['s1.ts']), def('s2', [], ['s2.ts']), def('s3', ['s1'], ['s3.ts'])] };
+    const antes = plan().id;
+    await S.usar('ver_reglas');
+    assert.match((await S.usar('presentar_plan', { ...deSpec, spec: 'docs/no.md' })).t, /No existe/);
+    assert.equal(plan().id, antes, 'con una SPEC que no existe no se cambia el plan');
+    assert.equal((await S.usar('presentar_plan', { ...deSpec, spec: './docs/spec ñ.md' })).e, false);
+    assert.equal(plan().spec, 'docs/spec ñ.md');
+    assert.match(exportar(plan()), /\*\*SPEC:\*\* `docs\/spec ñ\.md`/);
+    // Presentar el mismo plan corregido no la pierde; otro plan distinto no la hereda
+    assert.equal((await S.usar('presentar_plan', deSpec)).e, false);
+    assert.equal(plan().spec, 'docs/spec ñ.md');
+    assert.equal((await S.usar('presentar_plan', { ...deSpec, titulo: 'Otro' })).e, false);
+    assert.equal(plan().spec, undefined);
+
+    // Adjuntarla después: se entera quien lleva el plan, una sola vez
+    assert.doesNotMatch((await S.usar('continuar_plan')).t, /# SPEC/);
+    assert.throws(() => ponerSpec(raiz, 'x', 'docs/otra.MD'), /ha cambiado/);
+    ponerSpec(raiz, plan().id, 'docs/spec ñ.md');
+    ponerSpec(raiz, plan().id, 'docs/spec ñ.md'); // repetirlo no avisa otra vez
+    assert.equal(plan().ediciones!.length, 1);
+    assert.match((await S.usar('revisar_paso', { id: 's2', descripcion: 'd' })).t, /No se ha hecho nada[^]*Ha adjuntado la SPEC "docs\/spec ñ\.md"/);
+    assert.equal((await S.usar('revisar_paso', { id: 's2', descripcion: 'd' })).e, false);
+
+    const manda = /# SPEC\nEl plan parte de la SPEC "docs\/spec ñ\.md"\. Léela entera/;
+    assert.match((await S.usar('continuar_plan')).t, manda);
+    orden('s1', 'aceptar', { ejecutor: 'sesion', revisar: true });
+    assert.match((await T.usar('tomar_paso', { id: 's1' })).t, manda);
+    const entrega = T.usar('completar_paso', { id: 's1', resumen: 'r', resultado: 'pasa' });
+    await enEstado('s1', 'revision');
+    orden('s1', 'opinar');
+    assert.match((await O.usar('leer_entrega', { id: 's1' })).t, manda);
+    orden('s1', 'aprobar');
+    await entrega;
+
+    // Si desaparece, se dice; y se puede quitar
+    fs.rmSync(path.join(raiz, 'docs/spec ñ.md'));
+    assert.equal(archivoSpec(raiz, plan()), undefined);
+    assert.match((await S.usar('continuar_plan')).t, /# SPEC\n[^\n]*ya no está en el proyecto/);
+    assert.equal(archivoSpec(raiz, { ...plan(), spec: '../../fuera.md' }), undefined, 'un plan ajeno no apunta fuera del proyecto');
+    ponerSpec(raiz, plan().id);
+    assert.equal('spec' in plan(), false);
+    assert.match((await S.usar('esperar_avances')).t, /Ha quitado la SPEC "docs\/spec ñ\.md"/);
+    orden('s2', 'omitir'); orden('s3', 'omitir');
+    assert.throws(() => ponerSpec(raiz, plan().id, 'docs/otra.MD'), /ya está terminado/);
   }
   console.log('OK: servidores y hook de ' + AGENTE.producto);
 } finally {

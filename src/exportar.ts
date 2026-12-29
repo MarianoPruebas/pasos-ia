@@ -26,6 +26,7 @@ function diagrama(pasos: Paso[]): string {
 
 export function exportar(plan: Plan): string {
   const partes = [`# ${titulo(plan.titulo)}`, `${plan.pasos.filter(terminado).length} de ${plan.pasos.length} pasos completados.`];
+  if (plan.spec) partes.push(`**SPEC:** ${codigo(plan.spec)}`);
   if (plan.contexto) partes.push(plan.contexto);
   if (plan.unPaso && plan.pasos.length === 1) partes.push(`**Por qué es un solo paso:** ${linea(plan.unPaso)}`);
   partes.push(diagrama(plan.pasos));

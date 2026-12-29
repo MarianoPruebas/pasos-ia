@@ -13,6 +13,7 @@ import { archivar, esBorrador, podar } from './historial';
 import { antecesores, choques } from './edicion';
 import { anotarEvaluacion, choquesNuevos, conPropuesta, porEvaluar } from './propuesta';
 import { INSTRUCCIONES } from './instrucciones';
+import { contarSpec, rutaSpec } from './spec';
 
 const RAIZ = path.resolve(__dirname, '..', '..');
 // Los agentes cortan las llamadas MCP largas; se responde antes de su límite (30 minutos).
@@ -77,6 +78,7 @@ const HERRAMIENTAS = [
           critico: critico(false),
         }, ['id', 'titulo', 'descripcion', 'comprobacion', 'archivos', 'depende_de']),
       },
+      spec: { ...texto, description: 'Ruta del Markdown con la especificación, si el usuario te pide partir de una. Antes de presentar el plan, léela entera y resuelve con el usuario sus preguntas abiertas y contradicciones. Empieza la descripción de cada paso con los requisitos que cubre y no dejes ninguno fuera sin decirlo en "contexto". No modifiques ese archivo' },
       motivo_un_paso: { ...texto, description: 'Solo si una respuesta anterior te lo pidió: por qué no conviene dividir el trabajo, en una frase. El usuario la verá' },
     }, ['titulo', 'contexto', 'pasos']),
   },
@@ -334,6 +336,7 @@ function presentar({ a, sesion }: Llamada): string {
     ...leerUnPaso(a, pasos),
     id: randomUUID(), titulo: cadena(a, 'titulo'), autor: sesion, pasos,
     contexto: a.contexto === undefined ? undefined : cadena(a, 'contexto'),
+    ...(a.spec === undefined ? {} : { spec: rutaSpec(RAIZ, cadena(a, 'spec')) }),
   };
   anotarLugar(plan, sesion);
   return conCerrojo(RAIZ, () => {
@@ -346,6 +349,8 @@ function presentar({ a, sesion }: Llamada): string {
     if (ajenos.length) {
       throw new Error(`No se puede reemplazar el plan: otros están haciendo ${ajenos.map(p => p.id).join(', ')}. Si ya no es así, pide al usuario que pulse "Reasignar" en esos pasos.`);
     }
+    // El mismo plan corregido: no se pierde la SPEC que adjuntó el usuario.
+    if (viejo?.spec && !plan.spec && viejo.titulo === plan.titulo && !viejo.pasos.every(terminado)) plan.spec = viejo.spec;
     if (viejo && !esBorrador(viejo, plan)) archivar(RAIZ, viejo);
     guardarPlan(RAIZ, plan);
     unPasoAvisado = false;
@@ -648,7 +653,7 @@ const tomar = ({ a, sesion }: Llamada) => prepararAntes(cadena(a, 'id'), (plan, 
   const otros = plan.pasos.filter(p => p !== paso && enMarcha(p) && p.archivos.length);
   return [
     `Paso asignado a esta sesión. Desarrolla SOLO este paso y después llama a completar_paso con id "${paso.id}".`,
-    `# Plan: ${plan.titulo}`, plan.contexto ?? '', reglasDelProyecto(),
+    `# Plan: ${plan.titulo}`, plan.contexto ?? '', contarSpec(RAIZ, plan), reglasDelProyecto(),
     `# Tu paso: ${paso.titulo}`, paso.descripcion, indicaciones(paso).trim(), vueltaAtras(paso).trim(), correcciones,
     paso.comprobacion ? `Cómo se comprueba: ${paso.comprobacion}${alAcabar(paso)}` : '',
     paso.archivos.length ? `Archivos previstos: ${paso.archivos.join(', ')}` : '',
@@ -697,7 +702,7 @@ const leerEntrega = ({ a, sesion }: Llamada) => conCerrojo(RAIZ, () => {
     `Da una segunda opinión sobre este paso, que ha hecho ${esDeHumano(paso) ? 'el usuario' : 'otra sesión'}. El usuario decidirá con ella si lo da por bueno.`,
     'Busca errores de verdad: casos que fallan, lo que se pidió y no está, cosas que se han roto en otras partes del proyecto, datos que se pierden y problemas de seguridad. Lee también el código que usa lo que ha cambiado. No te fíes del resumen de quien lo hizo: compruébalo en el código.',
     'No señales gustos ni supuestos que no puedas demostrar. Si no encuentras nada, dilo: es una respuesta válida. No edites archivos ni ejecutes comandos: solo lee. Al acabar llama a dar_opinion y termina.',
-    `# Plan: ${plan.titulo}`, plan.contexto ?? '', reglasDelProyecto(),
+    `# Plan: ${plan.titulo}`, plan.contexto ?? '', contarSpec(RAIZ, plan), reglasDelProyecto(),
     `# Paso "${paso.id}": ${paso.titulo}`, paso.descripcion, paso.critico ? `${contarCritico(paso)}. Mira primero ese riesgo.` : '', paso.indicaciones ? `Indicaciones del usuario: ${paso.indicaciones}` : '', paso.correcciones ? `Correcciones que pidió el usuario: ${paso.correcciones}` : '',
     paso.comprobacion ? `Cómo se comprueba: ${paso.comprobacion}` : '',
     `# Lo que dice quien lo hizo\n${paso.resumen ?? 'Nada.'}${paso.resultado ? `\nComprobación: ${paso.resultado}` : ''}`,
@@ -741,7 +746,7 @@ const continuar = ({ sesion }: Llamada) => conCerrojo(RAIZ, () => {
   if (plan.propuesta) delete plan.propuesta.veces;
   guardarPlan(RAIZ, plan);
   return [
-    `# Plan: ${plan.titulo}`, plan.contexto ?? '', reglasDelProyecto(),
+    `# Plan: ${plan.titulo}`, plan.contexto ?? '', contarSpec(RAIZ, plan), reglasDelProyecto(),
     plan.manual ? 'Este plan lo ha creado el usuario. Completa los datos que falten y respeta lo que haya escrito, pero no añadas, quites, juntes, renombres ni reordenes pasos, ni presentes otro plan. Si el reparto tiene un problema, explícaselo en el chat y que decida él.' : '',
     ...plan.pasos.map(describir),
     `El proyecto puede haber cambiado desde que se hizo el plan: lee los archivos antes de continuar y, si un paso ya no encaja, ajústalo con revisar_paso.\n${siguiente(plan, sesion).t}`,

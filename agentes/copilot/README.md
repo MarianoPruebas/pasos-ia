@@ -38,6 +38,20 @@ Las cajas aparecen conectadas en ese orden, con el texto **Sin completar**. Reor
 
 Un paso sin completar solo lo puedes hacer tú, por tu cuenta o con una guía. En tu plan, Copilot no añade, quita, junta ni reordena pasos, y solo cambia un título si se lo pides con **Pedir cambios**. Si ve un problema en el reparto, te lo dirá en el chat. Tampoco puede sustituirlo por otro mientras no esté terminado: para cerrarlo, ejecuta **Stepnod para Copilot: Archivar el plan actual** y pasará a **Planes anteriores**.
 
+### Partir de una SPEC
+
+Si tienes la especificación escrita en un archivo Markdown (`.md`) del proyecto, Copilot puede crear el plan a partir de ella:
+
+1. Pulsa el archivo con el botón derecho en el explorador y elige **Crear un plan desde una SPEC**. También puedes ejecutar **Stepnod para Copilot: Crear un plan desde una SPEC** y elegirlo en la lista.
+2. Se abre una conversación con el encargo escrito: pulsa Enter para enviarlo.
+3. Si la SPEC tiene dudas o contradicciones, Copilot debe preguntarte antes de presentar el plan.
+
+El nombre del archivo aparece bajo el título del plan; púlsalo para abrirlo. Las sesiones que hagan un paso, continúen el plan o den una segunda opinión reciben la indicación de leerlo.
+
+- Vale cualquier Markdown. Para empezar tienes una [plantilla](https://github.com/MarianoPruebas/stepnod-copilot/blob/main/docs/plantilla-spec.md).
+- Para un plan que ya existe, también si lo has creado a mano, usa **Stepnod para Copilot: Adjuntar una SPEC al plan actual**. Copilot lo sabrá en su siguiente llamada a Stepnod. Con **Quitar la SPEC del plan actual** deja de usarse; el archivo no se borra.
+- Stepnod no comprueba que el plan cubra todos los requisitos: revísalo antes de aceptar los pasos. Si cambias la SPEC a mitad del plan, avisa a Copilot.
+
 ### Revisar el resultado
 
 Al aceptar un paso puedes escribir **indicaciones** para quien lo haga y elegir si quieres **revisar el resultado al terminar**. Stepnod recuerda tu última elección.

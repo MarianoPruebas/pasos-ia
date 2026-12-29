@@ -33,6 +33,21 @@ export const MANIFIESTO = {
         category: AGENTE.producto
       },
       {
+        command: `${AGENTE.prefijo}.desdeSpec`,
+        title: 'Crear un plan desde una SPEC',
+        category: AGENTE.producto
+      },
+      {
+        command: `${AGENTE.prefijo}.adjuntarSpec`,
+        title: 'Adjuntar una SPEC al plan actual',
+        category: AGENTE.producto
+      },
+      {
+        command: `${AGENTE.prefijo}.quitarSpec`,
+        title: 'Quitar la SPEC del plan actual',
+        category: AGENTE.producto
+      },
+      {
         command: `${AGENTE.prefijo}.archivar`,
         title: 'Archivar el plan actual',
         category: AGENTE.producto
@@ -168,7 +183,7 @@ export const MANIFIESTO = {
       {
         view: `${AGENTE.prefijo}.lista`,
         when: `${AGENTE.prefijo}.activo`,
-        contents: `Todavía no hay un plan. Abre una conversación nueva de ${AGENTE.programa} y pídele un desarrollo, o escribe tú los pasos.\n[Crear un plan a mano](command:${AGENTE.prefijo}.crear)\n¿No aparece? [Revisar instalación](command:${AGENTE.prefijo}.revisar)`
+        contents: `Todavía no hay un plan. Abre una conversación nueva de ${AGENTE.programa} y pídele un desarrollo, o escribe tú los pasos.\n[Crear un plan a mano](command:${AGENTE.prefijo}.crear)\n[Crear un plan desde una SPEC](command:${AGENTE.prefijo}.desdeSpec)\n¿No aparece? [Revisar instalación](command:${AGENTE.prefijo}.revisar)`
       },
       {
         view: `${AGENTE.prefijo}.historial`,
@@ -176,6 +191,13 @@ export const MANIFIESTO = {
       }
     ],
     menus: {
+      'explorer/context': [
+        {
+          command: `${AGENTE.prefijo}.desdeSpec`,
+          when: `${AGENTE.prefijo}.activo && !explorerResourceIsFolder && resourceExtname =~ /^\\.(md|markdown)$/i`,
+          group: '9_spec'
+        }
+      ],
       'view/title': [
         {
           command: `${AGENTE.prefijo}.abrir`,
@@ -185,6 +207,21 @@ export const MANIFIESTO = {
         {
           command: `${AGENTE.prefijo}.crear`,
           when: `view == ${AGENTE.prefijo}.lista && ${AGENTE.prefijo}.activo`,
+          group: '0'
+        },
+        {
+          command: `${AGENTE.prefijo}.desdeSpec`,
+          when: `view == ${AGENTE.prefijo}.lista && ${AGENTE.prefijo}.activo`,
+          group: '0'
+        },
+        {
+          command: `${AGENTE.prefijo}.adjuntarSpec`,
+          when: `view == ${AGENTE.prefijo}.lista && ${AGENTE.prefijo}.activo`,
+          group: '0'
+        },
+        {
+          command: `${AGENTE.prefijo}.quitarSpec`,
+          when: `view == ${AGENTE.prefijo}.lista && ${AGENTE.prefijo}.activo && ${AGENTE.prefijo}.conSpec`,
           group: '0'
         },
         {

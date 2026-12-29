@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
-import { Orden, Paso, Plan, REGLAS, anotarPrueba, archivosComunes, limpiarComando, atendido, sinRecoger, bloqueos, conCerrojo, dentro, enMarcha, enPausa, esDeHumano, guardarPlan, reiniciar, seApoyanEn, sesionDelPaso, leerPlan, ordenar, rutaPausa, terminado } from './nucleo';
+import { CARPETA, Orden, Paso, Plan, REGLAS, anotarPrueba, archivosComunes, limpiarComando, atendido, sinRecoger, bloqueos, conCerrojo, dentro, enMarcha, enPausa, esDeHumano, guardarPlan, reiniciar, seApoyanEn, sesionDelPaso, leerPlan, ordenar, rutaPausa, terminado } from './nucleo';
 import { deshacerArchivos, leerCopia, prepararDeshacer, recuperarArchivos, sePuedeDeshacer, sePuedeRecuperar } from './copias';
 import { Archivado, borrarArchivado, leerArchivado, leerHistorial, retomar } from './historial';
 import { hacerCommit, hayGit, prepararCommit } from './commit';
@@ -11,6 +11,7 @@ import { exportar } from './exportar';
 import { PlanEscrito, archivarActual, crearManual } from './manual';
 import { Edicion, deshacerCambio, editar, verUltimoCambio } from './edicion';
 import { Gesto, proponer, resolverPropuesta, verPropuesta } from './propuesta';
+import { archivoSpec, encargoSpec, ponerSpec, rutaSpec } from './spec';
 import { AGENTE } from '#agente/agente';
 import { abrirConversacion, abrirSesionExistente, esConversacion, revisarAgente } from '#agente/abrir';
 import { DETALLE_ACTIVAR, actualizar, conectar, desconectar, incompatible } from '#agente/conexion';
@@ -140,7 +141,7 @@ export function activate(ctx: vscode.ExtensionContext) {
   /** Un plan del historial se muestra igual, pero en él no se decide nada. */
   function mostrar(r: string, plan: Plan, archivado = false) {
     const parados = archivado ? new Set<string>() : sinAtender(r, plan), alPulsar = !archivado && ajustes().get<boolean>('abrirSesionAlPulsar', true);
-    return { ...plan, atendido: !archivado && !!plan.manual && atendido(r, plan), ultimoCambio: undefined, cambioPlan: archivado ? undefined : verUltimoCambio(plan), propuesta: undefined, nuevoOrden: archivado ? undefined : verPropuesta(r, plan), pasos: plan.pasos.map(p => {
+    return { ...plan, specExiste: !!archivoSpec(r, plan), atendido: !archivado && !!plan.manual && atendido(r, plan), ultimoCambio: undefined, cambioPlan: archivado ? undefined : verUltimoCambio(plan), propuesta: undefined, nuevoOrden: archivado ? undefined : verPropuesta(r, plan), pasos: plan.pasos.map(p => {
         const faltan = bloqueos(plan, p);
         const suya = sesionDelPaso(plan, p), enTerminal = !!suya && !!plan.terminales?.includes(suya.sesion);
         const decidible = !archivado && p.estado === 'pendiente' && !faltan.length;
@@ -444,6 +445,47 @@ export function activate(ctx: vscode.ExtensionContext) {
     ].filter(Boolean).join('\n\n') }, 'Archivar') === 'Archivar') archivarActual(r, hoy.id);
   }
 
+  /** La SPEC que elige el usuario: el archivo que ha pulsado en el explorador o uno de los Markdown del proyecto. */
+  async function elegirSpec(r: string, arg: unknown, title: string): Promise<string | undefined> {
+    let spec: string | undefined;
+    if (arg instanceof vscode.Uri) spec = rutaSpec(r, arg.fsPath);
+    else {
+      const todos = (await vscode.workspace.findFiles(new vscode.RelativePattern(r, '**/*.{md,markdown}'), `**/{node_modules,.git,${CARPETA}}/**`, 1000))
+        .map(u => path.relative(r, u.fsPath).split(path.sep).join('/'));
+      if (!todos.length) throw new Error('este proyecto no tiene ningún archivo Markdown (.md). Escribe la SPEC y guárdala en él.');
+      // Primero los que parecen una SPEC por su nombre.
+      const parece = (f: string) => /spec|especificaci|requisitos/i.test(path.basename(f)) ? 0 : 1;
+      todos.sort((a, b) => parece(a) - parece(b) || a.localeCompare(b));
+      spec = await vscode.window.showQuickPick(todos, { title, placeHolder: 'Archivo Markdown con la especificación' });
+    }
+    if (spec) sinGuardar(r, [spec]); // el agente lee lo que hay en el disco
+    return spec;
+  }
+  /** Abre una conversación nueva para que el agente cree el plan. El que hubiera sigue hasta que lo presente. */
+  async function planDesdeSpec(r: string, arg?: unknown) {
+    if (!estaActivo(r)) throw new Error('no está activado en este proyecto. Actívalo antes de crear un plan.');
+    const hoy = leerPlan(r);
+    if (hoy?.manual && !hoy.pasos.every(terminado)) throw new Error(`el plan actual, "${hoy.titulo}", lo has creado tú y no está terminado. Archívalo antes con «Archivar el plan actual», o usa «Adjuntar una SPEC al plan actual».`);
+    const spec = await elegirSpec(r, arg, 'Crear un plan desde una SPEC');
+    if (spec) await abrirAgente(encargoSpec(spec), `para que cree el plan desde "${spec}"`);
+  }
+  async function adjuntarSpec(r: string, arg?: unknown) {
+    const plan = leerPlan(r);
+    if (!plan) throw new Error('todavía no hay ningún plan. Para empezar uno, usa «Crear un plan desde una SPEC».');
+    const spec = await elegirSpec(r, arg, `Adjuntar una SPEC a "${plan.titulo}"`);
+    if (spec) ponerSpec(r, plan.id, spec);
+  }
+  function quitarSpec(r: string) {
+    const plan = leerPlan(r);
+    if (!plan?.spec) throw new Error('el plan actual no tiene ninguna SPEC.');
+    ponerSpec(r, plan.id);
+  }
+  async function verSpec() {
+    const r = raiz(), abs = r && archivoSpec(r, viendo ? leerArchivado(r, viendo)?.plan : leerPlan(r));
+    if (!abs) throw new Error('esa SPEC ya no está en el proyecto.');
+    await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(abs), { viewColumn: vscode.ViewColumn.One, preview: false });
+  }
+
   /** Pone o quita la marca de crítico. El motivo es opcional. */
   async function marcarPaso(id: string) {
     const { plan, paso } = pasoActual(id), critico = !paso.critico;
@@ -585,6 +627,8 @@ export function activate(ctx: vscode.ExtensionContext) {
       if (m.tipo === 'revertirCambio') void intentar(() => revertirCambio(m.plan, m.cuando));
       if (m.tipo === 'propuesta') void intentar(() => decidirPropuesta(m.plan, m.n, m.accion));
       if (m.tipo === 'crearPlan') void intentar(() => crearPlan(m.escrito, m.n));
+      if (m.tipo === 'desdeSpec') void vscode.commands.executeCommand(`${AGENTE.prefijo}.desdeSpec`);
+      if (m.tipo === 'verSpec') void intentar(verSpec);
       if (m.tipo === 'completar') void intentar(() => abrirAgente(CONTINUAR, 'para que complete tu plan'));
       if (m.tipo === 'continuar') void intentar(() => abrirAgente(CONTINUAR, 'para que continúe el plan'));
       if (m.tipo === 'abrirSesion') void intentar(() => abrirSesion(m.id));
@@ -662,6 +706,7 @@ export function activate(ctx: vscode.ExtensionContext) {
     cambiaLista.fire();
     lista.description = v.plan ? `${v.plan.pasos.filter(terminado).length} de ${v.plan.pasos.length}` : undefined;
     void vscode.commands.executeCommand('setContext', `${AGENTE.prefijo}.activo`, v.activo);
+    void vscode.commands.executeCommand('setContext', `${AGENTE.prefijo}.conSpec`, !!v.plan?.spec);
 
     if (!v.activo) { barra.hide(); return; }
     const pasos = v.plan?.pasos ?? [];
@@ -744,6 +789,9 @@ export function activate(ctx: vscode.ExtensionContext) {
     crear = true;
     abrir();
   });
+  comando(`${AGENTE.prefijo}.desdeSpec`, planDesdeSpec);
+  comando(`${AGENTE.prefijo}.adjuntarSpec`, adjuntarSpec);
+  comando(`${AGENTE.prefijo}.quitarSpec`, quitarSpec);
   comando(`${AGENTE.prefijo}.archivar`, archivarPlan);
   comando(`${AGENTE.prefijo}.verPlan`, (_, x) => abrir(undefined, deLista(x)));
   comando(`${AGENTE.prefijo}.retomarPlan`, (_, x) => retomarPlan(deLista(x)));
@@ -874,5 +922,5 @@ export function activate(ctx: vscode.ExtensionContext) {
   const reloj = setInterval(refrescar, 500);
   ctx.subscriptions.push({ dispose: () => { clearInterval(reloj); probando?.parar(); salida?.dispose(); } });
 
-  return { agente: AGENTE, puntosDe, informe, planes: () => planesLista().map(a => [a.plan.id, a.plan.titulo]), paraPanel: () => paraPanel(vista()), vista, mandar, crearPlan, commitPaso, pararPrueba: () => probando?.parar(), editarPlan, marcarPaso, moverPasos, decidirPropuesta, revertirCambio, abrirSesion, verSesion, verHallazgo, abrirFragmento, abrirArchivoPaso, verCambio, verCambios, deshacer, recuperar, verGuia, buscarSiToca, lista: () => pasosLista().map(p => [p.titulo, resumir(p, p.faltan.length > 0)[1]]), panelAbierto: () => !!panel };
+  return { agente: AGENTE, puntosDe, informe, planes: () => planesLista().map(a => [a.plan.id, a.plan.titulo]), paraPanel: () => paraPanel(vista()), vista, mandar, crearPlan, verSpec, commitPaso, pararPrueba: () => probando?.parar(), editarPlan, marcarPaso, moverPasos, decidirPropuesta, revertirCambio, abrirSesion, verSesion, verHallazgo, abrirFragmento, abrirArchivoPaso, verCambio, verCambios, deshacer, recuperar, verGuia, buscarSiToca, lista: () => pasosLista().map(p => [p.titulo, resumir(p, p.faltan.length > 0)[1]]), panelAbierto: () => !!panel };
 }

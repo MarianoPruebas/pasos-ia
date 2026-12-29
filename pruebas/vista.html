@@ -4,7 +4,7 @@
 <script>
 const P=(id,titulo,estado,depende_de,x={})=>({id,titulo,estado,depende_de,descripcion:'Crear '+titulo.toLowerCase()+' y conectarlo con el resto.',archivos:['src/'+id+'.ts','src/'+id+'.test.ts'],abribles:[true,false],comprobacion:'npm test '+id+' pasa y no hay errores de tipos',motivos:Object.fromEntries(depende_de.map(d=>[d,'necesita lo que define '+d])),editable:estado==='pendiente',faltan:[],choca:[],seApoyan:[],revision:1,esperando:false,...x});
 window.mensajes=[];
-const datos={activo:true,pausa:false,plan:{id:'1',titulo:'Login con Google',pasos:[
+const datos={activo:true,pausa:false,plan:{spec:'docs/spec-login.md',specExiste:true,id:'1',titulo:'Login con Google',pasos:[
 P('modelo','Modelo de usuario','hecho',[],{critico:{riesgo:'datos',motivo:'si falla la migración, se pierden los usuarios'},conSesion:true,ejecutor:'agente',resumen:'Tabla y tipos creados.',deshacible:true,seApoyan:['Guardar sesiones','Pantalla de login']}),P('config','Configurar credenciales de Google','en_desarrollo',[],{ejecutor:'humano',deHumano:true}),
 P('sesiones','Guardar sesiones','en_desarrollo',['modelo'],{conSesion:true,abreSesion:true,ejecutor:'sesion'}),
 P('ui','Pantalla de login','en_desarrollo',['modelo'],{ejecutor:'guia',deHumano:true,guia:{texto:'1. Crea el archivo.\n2. Ejecuta npm run dev y abre /login.',fragmentos:[{archivo:'src/ui.ts',descripcion:'Archivo nuevo completo',codigo:'export function Login() {\n  return boton("Entrar con Google", () => iniciarSesionConGoogle({ volverA: "/inicio" }));\n}',abrible:true,existe:false}]}}),

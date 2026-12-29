@@ -687,6 +687,59 @@ exports.run = async () => {
       vscode.window.showWarningMessage = w;
     }
 
+    { // Partir de una SPEC
+      const e0 = vscode.window.showErrorMessage, q0 = vscode.window.showQuickPick, i0 = vscode.window.showInformationMessage, w0 = vscode.window.showWarningMessage, fallos = [];
+      const uri = f => vscode.Uri.file(path.join(raiz, f)), ultimo = async f => { const n = abiertas.length; await f(); return encargo(n); };
+      vscode.window.showErrorMessage = async m => { fallos.push(m); };
+      vscode.window.showInformationMessage = async () => undefined;
+      vscode.window.showWarningMessage = async (m, o, b) => b;
+      await orden('adjuntarSpec', uri('docs/a.md'));
+      assert.match(fallos.pop(), /todavía no hay ningún plan/);
+      vscode.window.showQuickPick = async filas => { throw new Error('no debe preguntar: ' + filas); };
+      await orden('desdeSpec');
+      assert.match(fallos.pop(), /no tiene ningún archivo Markdown/);
+      fs.mkdirSync(path.join(raiz, 'docs')); fs.mkdirSync(path.join(raiz, 'node_modules/x'), { recursive: true });
+      for (const f of ['docs/a.md', 'docs/spec-pedidos.md', 'node_modules/x/README.md', 'nota.txt']) fs.writeFileSync(path.join(raiz, f), '# ' + f);
+      // Desde el explorador, sin preguntar
+      assert.match(await ultimo(() => orden('desdeSpec', uri('docs/a.md'))), /SPEC "docs\/a\.md"[^]*presentar_plan/);
+      await orden('desdeSpec', uri('nota.txt'));
+      assert.match(fallos.pop(), /debe ser un archivo Markdown/);
+      // Desde la paleta: solo los del proyecto, con las SPEC delante
+      let ofrecidas;
+      vscode.window.showQuickPick = async filas => { ofrecidas = filas; return filas[0]; };
+      assert.match(await ultimo(() => orden('desdeSpec')), /SPEC "docs\/spec-pedidos\.md"/);
+      assert.deepEqual(ofrecidas, ['docs/spec-pedidos.md', 'docs/a.md']);
+      vscode.window.showQuickPick = async () => undefined;
+      const n = abiertas.length;
+      await orden('desdeSpec');
+      assert.equal(abiertas.length, n, 'cancelar no abre nada');
+      // Con cambios sin guardar, el agente leería otra cosa
+      const ed = await vscode.window.showTextDocument(uri('docs/a.md'));
+      await ed.edit(e => e.insert(new vscode.Position(0, 0), 'x'));
+      await orden('desdeSpec', uri('docs/a.md'));
+      assert.match(fallos.pop(), /sin guardar en a\.md/);
+      await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+      // Adjuntarla, abrirla y quitarla
+      await api.crearPlan({ titulo: 'Mío', contexto: '', pasos: 'Uno\nDos', seguidos: true }, 3);
+      await orden('desdeSpec', uri('docs/a.md'));
+      assert.match(fallos.pop(), /lo has creado tú y no está terminado/);
+      await orden('adjuntarSpec', uri('docs/a.md'));
+      assert.deepEqual([api.vista().plan.spec, api.vista().plan.specExiste], ['docs/a.md', true]);
+      await api.verSpec();
+      assert.match(vscode.window.activeTextEditor.document.fileName, /a\.md$/);
+      await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+      fs.rmSync(path.join(raiz, 'docs/a.md'));
+      assert.equal(api.vista().plan.specExiste, false);
+      await assert.rejects(api.verSpec(), /ya no está/);
+      await orden('quitarSpec');
+      assert.equal(api.vista().plan.spec, undefined);
+      await orden('quitarSpec');
+      assert.match(fallos.pop(), /no tiene ninguna SPEC/);
+      await orden('archivar');
+      assert.deepEqual(fallos, []);
+      Object.assign(vscode.window, { showErrorMessage: e0, showQuickPick: q0, showInformationMessage: i0, showWarningMessage: w0 });
+    }
+
     await orden('pausa');
     assert.equal(api.vista().pausa, true);
     await orden('desactivar');

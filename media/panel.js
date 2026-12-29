@@ -966,7 +966,8 @@
     const plan = datos.plan;
     if (!plan) {
       app.append(...(aviso ? [aviso] : []), el('div', { className: 'vacio' }, el('h1', { textContent: 'Todavía no hay un plan' }),
-        el('p', { textContent: `Abre una conversación nueva de ${PROGRAMA} y pídele un desarrollo. Sus pasos aparecerán aquí. También puedes escribirlos tú.` }), boton('secundario', 'Crear un plan a mano', empezarPlan, 'ctl-crear')));
+        el('p', { textContent: `Abre una conversación nueva de ${PROGRAMA} y pídele un desarrollo. Sus pasos aparecerán aquí. También puedes escribirlos tú, o partir de un Markdown con la especificación.` }),
+        el('div', { className: 'acciones' }, boton('secundario', 'Crear un plan a mano', empezarPlan, 'ctl-crear'), boton('secundario', 'Crear desde una SPEC', () => vscode.postMessage({ tipo: 'desdeSpec' }), 'ctl-spec'))));
       return;
     }
     const r = datos.respuesta;
@@ -995,7 +996,8 @@
     const criticos = datos.archivado ? 0 : plan.pasos.filter(x => x.critico && x.estado !== 'hecho' && x.estado !== 'omitido').length;
     app.append(el('header', {}, el('h1', { textContent: plan.titulo }), el('span', { className: 'avance' }, criticos ? el('span', { className: 'criticos' }, icono('escudo', 'critico'), `${criticos} ${criticos === 1 ? 'crítico' : 'críticos'} por hacer`) : null, el('progress', { value: hechos, max: plan.pasos.length }), `${hechos} de ${plan.pasos.length} pasos`,
       Object.assign(boton('secundario', 'Exportar', () => vscode.postMessage({ tipo: 'exportar' }), 'ctl-exportar'), { title: 'Abrir el plan como documento Markdown' })),
-      plan.unPaso && plan.pasos.length === 1 ? el('p', { className: 'un-paso', textContent: `Por qué es un solo paso: ${plan.unPaso}` }) : null),
+      plan.unPaso && plan.pasos.length === 1 ? el('p', { className: 'un-paso', textContent: `Por qué es un solo paso: ${plan.unPaso}` }) : null,
+      plan.spec ? el('p', { className: 'un-paso' }, 'SPEC: ', plan.specExiste ? Object.assign(boton('enlace', plan.spec, () => vscode.postMessage({ tipo: 'verSpec' }), 'ctl-ver-spec'), { title: 'Abrir en el editor' }) : `${plan.spec} (ya no está en el proyecto)`) : null),
       ...(aviso ? [aviso] : []), ...(datos.archivado ? [deHistorial(plan)] : [porCompletar(plan), porCompletar(plan) && !pendientes(plan.pasos).length ? null : turno(plan.pasos)].filter(Boolean)), ...(x ? [barraOrden(x, viendoOrden)] : []), el('main', {}, el('div', { className: 'mapa' }, diagrama(conOrden(plan)), controles()), divisor(),
         editando ? edicion.tipo === 'mover' ? formularioMover(plan) : formulario(plan) : viendoOrden ? detalleOrden(x) : detalle(plan, p)));
     app.querySelector('main').style.setProperty('--ancho', prefs.ancho + 'px');
