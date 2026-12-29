@@ -16,7 +16,7 @@ Con Node.js 22.18 o posterior: `npm install`, `npm test` y `npm run package`, qu
 - `src/` y `media/`: todo lo común.
 - `agentes/claude/` y `agentes/copilot/`: lo propio de cada una (nombre, versión, hook, cómo se activa y cómo se abre el chat). El código común lo importa como `#agente/...`.
 - `manifiesto.ts` y `construir.mts`: generan cada extensión en `salida/`.
-- `pruebas/vscode.cjs`: prueba que se ejecuta dentro de VS Code; no forma parte de `npm test`.
+- `npm run test:vscode`: ejecuta `pruebas/vscode.cjs` con las dos extensiones, cada una en un VS Code aislado de tu configuración. Tarda algo más de un minuto, sobrescribe el portapapeles y no forma parte de `npm test`. Para probar solo una, añade `claude` o `copilot`. Si no encuentra VS Code, indica su ejecutable en la variable `VSCODE_EJECUTABLE`.
 
 ## Publicar una versión
 

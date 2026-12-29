@@ -14,6 +14,7 @@
     "test:claude": "node --conditions=claude pruebas/version.mts && node --conditions=claude pruebas/flujo.mts",
     "test:copilot": "node --conditions=copilot pruebas/version.mts && node --conditions=copilot pruebas/flujo.mts && node pruebas/sesiones.mts",
     "test:comun": "node --conditions=claude pruebas/ejecucion.mts",
+    "test:vscode": "node pruebas/lanzar-vscode.mts",
     "test": "npm run check && npm run build && npm run test:claude && npm run test:copilot && npm run test:comun",
     "package": "npm test && node --conditions=claude construir.mts --empaquetar && node --conditions=copilot construir.mts --empaquetar"
   },
