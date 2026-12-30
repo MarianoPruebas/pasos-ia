@@ -49,7 +49,23 @@ El nombre del archivo aparece bajo el título del plan; púlsalo para abrirlo. L
 
 - Vale cualquier Markdown. Para empezar tienes una [plantilla](https://github.com/MarianoPruebas/pasos-ia/blob/main/docs/plantilla-spec.md).
 - Para un plan que ya existe, también si lo has creado a mano, usa **Pasos IA: Adjuntar una SPEC al plan actual**. Claude lo sabrá en su siguiente llamada a Pasos IA. Con **Quitar la SPEC del plan actual** deja de usarse; el archivo no se borra.
-- Pasos IA no comprueba que el plan cubra todos los requisitos: revísalo antes de aceptar los pasos. Si cambias la SPEC a mitad del plan, avisa a Claude.
+
+#### Requisitos
+
+Si la SPEC numera sus requisitos en los títulos, por ejemplo `### R1. Exportar los pedidos`, Pasos IA comprueba que el plan no se deje ninguno. También sirven `RF1`, `RNF1` y `REQ1`. Claude no puede mostrarte el plan mientras falte un requisito: tiene que indicar qué paso lo cubre o por qué queda fuera.
+
+Bajo el título del plan verás cuántos están hechos. Púlsalo para ver qué pasos cubren cada uno. Un requisito está hecho cuando terminan todos sus pasos; si omites el único que lo cubría, queda sin cubrir, y puedes añadir un paso o dejarlo fuera.
+
+Es Claude quien relaciona pasos y requisitos. Pasos IA comprueba que no falte ninguno, no que el trabajo los cumpla: míralo al revisar cada paso.
+
+#### Si la SPEC cambia
+
+Cuando cambia el archivo a mitad del plan, el diagrama avisa de qué requisitos son nuevos o distintos y cuáles ya no están:
+
+- **Avisar a Claude**: vuelve a leer la SPEC y ajusta los pasos sin empezar. Los que ya están hechos no los rehace: te explica qué dejaría de cumplirse.
+- **No afecta al plan**: quita el aviso, por ejemplo si solo corregiste una errata.
+
+En los planes creados con una versión anterior, vuelve a adjuntar la misma SPEC para que se lean sus requisitos.
 
 ### Revisar el resultado
 

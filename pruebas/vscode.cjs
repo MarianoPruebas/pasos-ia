@@ -728,6 +728,25 @@ exports.run = async () => {
       await api.verSpec();
       assert.match(vscode.window.activeTextEditor.document.fileName, /a\.md$/);
       await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+      { // Sus requisitos, y qué pasa si cambia
+        const id = api.vista().plan.id, escribir = t => fs.writeFileSync(path.join(raiz, 'docs/a.md'), t);
+        assert.equal(api.vista().plan.cambioSpec, undefined);
+        escribir('# a\n\n### R1. Uno\n\nx\n');
+        const { clave, nuevos } = api.vista().plan.cambioSpec;
+        assert.deepEqual(nuevos, ['R1']);
+        await api.decidirCambioSpec(id, clave, false);
+        assert.deepEqual([api.vista().plan.cambioSpec, api.vista().plan.cobertura.map(r => r.estado)], [undefined, ['sin_cubrir']]);
+        api.decidirRequisito(id, 'R1', true);
+        assert.equal(api.vista().plan.cobertura[0].estado, 'fuera');
+        await api.verSpec('R1');
+        assert.equal(vscode.window.activeTextEditor.selection.start.line, 2);
+        await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+        // Nadie atiende el plan: al avisar se abre una conversación que lo continúe
+        escribir('# a\n\n### R1. Uno\n\ny\n');
+        assert.match(await ultimo(() => api.decidirCambioSpec(id, api.vista().plan.cambioSpec.clave, true)), /contin/i);
+        assert.equal(api.vista().plan.cambioSpec, undefined);
+        await assert.rejects(api.decidirCambioSpec(id, clave, true), /otra vez/);
+      }
       fs.rmSync(path.join(raiz, 'docs/a.md'));
       assert.equal(api.vista().plan.specExiste, false);
       await assert.rejects(api.verSpec(), /ya no está/);

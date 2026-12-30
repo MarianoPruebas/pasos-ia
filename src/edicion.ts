@@ -1,9 +1,10 @@
 // Cambios que el usuario hace en el plan desde el diagrama. Solo afectan a pasos sin empezar.
 import { AGENTE } from '#agente/agente';
+import { comprobarCubre } from './spec.ts';
 import type { Paso, Plan, UltimoCambio } from './nucleo.ts';
 import { archivosComunes, bloqueos, conCerrojo, dentro, guardarPlan, leerPlan, terminado } from './nucleo.ts';
 
-export interface Textos { titulo: string; descripcion: string; comprobacion: string; archivos: string[] }
+export interface Textos { titulo: string; descripcion: string; comprobacion: string; archivos: string[]; /** Sin él, no cambian los requisitos del paso. */ cubre?: string[] }
 export type Edicion = { plan: string; /** Las que veía el usuario. */ revisiones: Record<string, number> } & (
   | { tipo: 'modificar'; id: string; datos: Textos; depende_de: string[] }
   | { tipo: 'anadir'; datos: Textos; depende_de: string[]; antes_de: string[] }
@@ -39,7 +40,8 @@ const ELEGIDO = 'orden elegido por el usuario';
 /** "soloTitulo": en un plan del usuario, la descripción también se puede dejar en blanco. */
 function limpiar(raiz: string, t: Textos, soloTitulo?: boolean): Textos {
   const s = (x: unknown) => typeof x === 'string' ? x.trim() : '';
-  const r = { titulo: s(t?.titulo).replace(/\s+/g, ' '), descripcion: s(t?.descripcion), comprobacion: s(t?.comprobacion), archivos: [...new Set((t?.archivos ?? []).map(s).filter(Boolean))] };
+  const r = { titulo: s(t?.titulo).replace(/\s+/g, ' '), descripcion: s(t?.descripcion), comprobacion: s(t?.comprobacion), archivos: [...new Set((t?.archivos ?? []).map(s).filter(Boolean))],
+    ...(Array.isArray(t?.cubre) ? { cubre: [...new Set(t.cubre.map(s).filter(Boolean))] } : {}) };
   if (!r.titulo || (!r.descripcion && !soloTitulo)) throw new Error(soloTitulo ? 'Cada paso necesita un título.' : 'Cada paso necesita un título y una descripción.');
   for (const a of r.archivos) if (!dentro(raiz, a)) throw new Error(`"${a}" no es un archivo de este proyecto.`);
   return r;
@@ -50,6 +52,7 @@ function escribir(p: Paso, t: Textos, nuevo = false) {
   const faltan = !t.descripcion || !t.comprobacion || (!t.archivos.length && (nuevo || p.archivos.length > 0 || !!p.porCompletar));
   Object.assign(p, t);
   if (!t.comprobacion) delete p.comprobacion;
+  if (!p.cubre?.length) delete p.cubre;
   if (faltan) p.porCompletar = true; else delete p.porCompletar;
 }
 
@@ -158,6 +161,7 @@ export function editar(raiz: string, e: Edicion): { id: string; /** El plan ya h
       if (p.revision !== e.revisiones[id]) throw new Error(`"${p.titulo}" ha cambiado mientras lo editabas. Copia lo que quieras conservar, descarta la edición y vuelve a empezar.`);
       return p;
     };
+    for (const t of 'partes' in e ? e.partes : 'datos' in e ? [e.datos] : []) if (t?.cubre?.length) comprobarCubre(plan, t.cubre);
     let foco: Paso, nota: string;
     switch (e.tipo) {
       case 'modificar': {
@@ -184,6 +188,7 @@ export function editar(raiz: string, e: Edicion): { id: string; /** El plan ya h
         foco = editable(e.id);
         const [una, otra] = e.partes.map(t => limpiar(raiz, t, plan.manual));
         const segunda = crear(plan, otra);
+        if (!otra.cubre && foco.cubre) segunda.cubre = [...foco.cubre];
         esperarA(segunda, foco.depende_de, ELEGIDO, foco.motivos);
         for (const p of plan.pasos) if (p.depende_de.includes(foco.id)) {
           // Lo que esperaba al paso entero espera ahora a las dos partes.
@@ -213,6 +218,7 @@ export function editar(raiz: string, e: Edicion): { id: string; /** El plan ya h
         if (otro.comando && otro.comando !== foco.comando) foco.comando = foco.comando ? `${foco.comando} && ${otro.comando}` : otro.comando;
         if (otro.manual) foco.manual = [...foco.manual ?? [], ...otro.manual];
         if (!foco.archivos.length) foco.archivos = otro.archivos;
+        if (otro.cubre) foco.cubre = [...new Set([...foco.cubre ?? [], ...otro.cubre])];
         if (otro.porCompletar) foco.porCompletar = true;
         escribir(foco, limpiar(raiz, e.datos, plan.manual));
         esperarA(foco, otro.depende_de, ELEGIDO, otro.motivos);

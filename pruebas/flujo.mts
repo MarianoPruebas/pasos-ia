@@ -12,7 +12,7 @@ import { anotarPrueba, anunciado, atendido, guardarPlan, ordenar, leerPlan, rein
 import { deshacerCambio, editar, verUltimoCambio } from '../src/edicion.ts';
 import { archivarActual, crearManual, leerPasos } from '../src/manual.ts';
 import { leerHistorial } from '../src/historial.ts';
-import { archivoSpec, encargoSpec, ponerSpec, rutaSpec } from '../src/spec.ts';
+import { archivoSpec, cambiosSpec, cobertura, dejarFuera, encargoSpec, leerRequisitos, ponerSpec, resolverCambioSpec, rutaSpec } from '../src/spec.ts';
 import { proponer, resolverPropuesta, verPropuesta } from '../src/propuesta.ts';
 
 const dist = path.join(import.meta.dirname, '..', 'salida', AGENTE.paquete, 'dist');
@@ -961,6 +961,114 @@ try {
     assert.match((await S.usar('esperar_avances')).t, /Ha quitado la SPEC "docs\/spec ñ\.md"/);
     orden('s2', 'omitir'); orden('s3', 'omitir');
     assert.throws(() => ponerSpec(raiz, plan().id, 'docs/otra.MD'), /ya está terminado/);
+  }
+  { // Requisitos de la SPEC: qué se lee, que no falte ninguno y qué pasa si cambian
+    const lee = (t: string) => leerRequisitos(t).requisitos.map(r => [r.id, r.titulo, r.linea]);
+    assert.deepEqual(lee('# T\n<!--\n### R9. Ejemplo\n-->\n## Requisitos <!-- x -->\n### R1. Uno\ntexto\n```md\n### R8. No\n```\n### **RF-2:** Dos ##\n#### R2.1 - Tres\n### R3\n### R10pt\n### Riesgos\n### REQ7) Á'),
+      [['R1', 'Uno', 5], ['RF-2', 'Dos', 10], ['R2.1', 'Tres', 11], ['R3', '', 12], ['REQ7', 'Á', 15]]);
+    const base = '# T\n\n## Requisitos\n\n### R1. Uno\n\n- [ ] a\n\n### R2. Dos\n\nb\n\n### R3. Tres\n\nc\n\n## Límites\n\nz\n';
+    assert.deepEqual(leerRequisitos(base), { ...leerRequisitos(base.replace(/\n/g, '\r\n').replace('[ ]', '[x]').replace('b\r', 'b  \r')), }, 'los finales de línea, los espacios y las casillas marcadas no cuentan como cambios');
+    assert.deepEqual(leerRequisitos('# Sin números\n## Requisitos\n- algo').requisitos, []);
+
+    const A = sesion('RQ1'), B = sesion('RQ2'), C = sesion('RQ3'), f = path.join(raiz, 'docs/req.md'), pon = (t: string) => fs.writeFileSync(f, t);
+    const con = (id: string, cubre?: string[], deps: string[] = []) => ({ ...def(id, deps, [id + '.ts']), ...(cubre ? { cubre } : {}) });
+    const manda = (pasos: object[], x = {}) => A.usar('presentar_plan', { titulo: 'Requisitos', contexto: 'c', spec: 'docs/req.md', pasos, ...x });
+    const estados = () => Object.fromEntries(cobertura(plan()).map(r => [r.id, r.estado]));
+    pon(base);
+    await A.usar('ver_reglas');
+    const antes = plan().id;
+    assert.match((await manda([con('a1', ['R1']), con('a2')])).t, /NO se ha mostrado[^]*R2 \(Dos\), R3 \(Tres\)[^]*sin_cubrir/);
+    assert.match((await manda([con('a1', ['R1', 'R7']), con('a2')])).t, /no tiene el requisito R7\. Tiene: R1, R2, R3/);
+    assert.equal(plan().id, antes, 'si falta un requisito, el plan anterior sigue');
+    assert.equal((await manda([con('a1', ['R1']), con('a2', ['R1', 'R2'])], { sin_cubrir: [{ requisito: 'R3', motivo: 'otra versión' }] })).e, false);
+    assert.deepEqual(estados(), { R1: 'pendiente', R2: 'pendiente', R3: 'fuera' });
+    assert.match(exportar(plan()), /- \*\*R1\*\* Uno: pendiente\. Pasos 1, 2\n[^]*- \*\*R3\*\* Tres: fuera del plan \(otra versión\)[^]*\*\*Cubre:\*\* R1, R2/);
+
+    // Quien hace el paso sabe qué requisitos cubre; terminado un paso, el requisito que comparte sigue a medias
+    orden('a1', 'aceptar', { ejecutor: 'agente' });
+    assert.match((await A.usar('solicitar_aprobacion', { id: 'a1' })).t, /^APROBADO[^]*cubre: R1 \(Uno\)[^]*Otros pasos cubren también R1/);
+    await A.usar('completar_paso', { id: 'a1', resumen: 'r', resultado: 'ok' });
+    assert.equal(estados().R1, 'en_marcha');
+    assert.equal((await A.usar('revisar_paso', { id: 'a1', titulo: 'no' })).e, true);
+    // Anotar solo los requisitos vale en un paso terminado, y no lo reabre
+    const { revision } = paso('a1');
+    assert.match((await A.usar('revisar_paso', { id: 'a1', cubre: ['R1', 'R3'] })).t, /anotados/);
+    assert.deepEqual([paso('a1').estado, paso('a1').revision, estados().R3], ['hecho', revision, 'hecho']);
+    assert.match((await A.usar('revisar_paso', { id: 'a2', cubre: ['R9'] })).t, /no tiene el requisito R9/);
+    assert.match((await A.usar('revisar_paso', { id: 'a2', cubre: ['R1'] })).t, /Ningún paso cubre[^]*R2 \(Dos\)/);
+    await A.usar('revisar_paso', { id: 'a2', cubre: ['R1', 'R2'], descripcion: 'otra' });
+    assert.deepEqual([paso('a2').cubre, paso('a2').descripcion], [['R1', 'R2'], 'otra']);
+
+    // Cambia la SPEC mientras el agente espera: el usuario decide si se le avisa, y entonces deja de esperar
+    assert.equal(cambiosSpec(raiz, plan()), undefined);
+    let r = A.usar('solicitar_aprobacion', { id: 'a2' });
+    await enEspera('a2');
+    pon(base.replace('- [ ] a', '- [ ] a\n- [ ] mas').replace('### R3. Tres\n\nc', '### R4. Cuatro\n\nd'));
+    const c = cambiosSpec(raiz, plan())!;
+    assert.deepEqual([c.cambiados, c.nuevos, c.quitados, c.resto], [['R1'], ['R4'], ['R3'], false]);
+    assert.throws(() => resolverCambioSpec(raiz, plan().id, 'otra', true), /otra vez/);
+    resolverCambioSpec(raiz, plan().id, c.clave, true);
+    assert.equal(cambiosSpec(raiz, plan()), undefined);
+    const aviso = (await Promise.race([r, espera(6000).then(() => ({ t: 'sigue esperando' }))])).t;
+    assert.match(aviso, /^Antes de seguir esperando[^]*solicitar_aprobacion[^]*PLAN EDITADO[^]*modificados: R1; nuevos: R4; quitados: R3[^]*"a2" cubren[^]*"a1"\. No los rehagas[^]*Sin cubrir: R4 \(Cuatro\)/);
+    assert.equal(plan().avisoSpec, undefined);
+    // Leído el aviso, vuelve a esperar con normalidad
+    r = A.usar('solicitar_aprobacion', { id: 'a2' });
+    await espera(900);
+    orden('a2', 'aceptar', { ejecutor: 'sesion', revisar: true });
+    await r;
+
+    // Si no afecta al plan, el agente no se entera
+    pon(fs.readFileSync(f, 'utf8').replace('z', 'zz'));
+    assert.match((await B.usar('tomar_paso', { id: 'a2' })).t, /# SPEC\n[^\n]*Ha cambiado desde que se hizo el plan \(también el texto[^]*cubre: R1 \(Uno\), R2 \(Dos\)/);
+    resolverCambioSpec(raiz, plan().id, cambiosSpec(raiz, plan())!.clave, false);
+    assert.deepEqual([cambiosSpec(raiz, plan()), plan().avisoSpec, plan().ediciones], [undefined, undefined, undefined]);
+
+    // El usuario deja un requisito fuera, lo recupera y añade un paso que lo cubra
+    dejarFuera(raiz, plan().id, 'R4', true);
+    assert.equal(estados().R4, 'fuera');
+    assert.throws(() => dejarFuera(raiz, plan().id, 'R4', true), /ha cambiado/);
+    dejarFuera(raiz, plan().id, 'R4', false);
+    const edit = (e: object) => editar(raiz, { plan: plan().id, revisiones: Object.fromEntries(plan().pasos.map(p => [p.id, p.revision])), ...e } as any);
+    const tx = (titulo: string, cubre?: string[]) => ({ titulo, descripcion: 'd', comprobacion: 'c', archivos: [titulo + '.ts'], cubre });
+    assert.throws(() => edit({ tipo: 'anadir', datos: tx('n', ['R99']), depende_de: ['a2'], antes_de: [] }), /no tiene el requisito R99/);
+    const n = edit({ tipo: 'anadir', datos: tx('n', ['R4']), depende_de: ['a2'], antes_de: [] }).id;
+    assert.equal(estados().R4, 'pendiente');
+    edit({ tipo: 'dividir', id: n, partes: [tx('n1'), tx('n2')], seguidas: true });
+    const partes = plan().pasos.filter(p => p.cubre?.includes('R4')).map(p => p.id);
+    assert.equal(partes.length, 2, 'al dividir, las dos partes siguen cubriendo el requisito');
+    edit({ tipo: 'modificar', id: partes[1], datos: tx('n2', ['R2']), depende_de: [partes[0]] });
+    edit({ tipo: 'unir', id: partes[0], con: partes[1], datos: tx('n') });
+    assert.deepEqual(paso(partes[0]).cubre, ['R4', 'R2']);
+    edit({ tipo: 'modificar', id: partes[0], datos: tx('n', []), depende_de: ['a2'] });
+    assert.equal('cubre' in paso(partes[0]), false);
+    // Omitir el único paso que lo cubre lo deja sin cubrir, y al final se dice
+    orden(partes[0], 'omitir');
+    const entrega = B.usar('completar_paso', { id: 'a2', resumen: 'r', resultado: 'ok' });
+    await enEstado('a2', 'revision');
+    orden('a2', 'opinar');
+    assert.match((await C.usar('leer_entrega', { id: 'a2' })).t, /# Paso "a2"[^]*Requisitos de la SPEC que cubre: R1/);
+    orden('a2', 'aprobar');
+    await entrega;
+    assert.match((await A.usar('continuar_plan')).t, /Ningún paso cubre estos requisitos de la SPEC: R4 \(Cuatro\)/);
+
+    // Un cambio avisado cuando nadie atiende lo recibe quien continúe el plan
+    crearManual(raiz, { titulo: 'A mano', pasos: 'uno\ndos', seguidos: false }, plan().id);
+    ponerSpec(raiz, plan().id, 'docs/req.md');
+    assert.match((await C.usar('continuar_plan')).t, /Tiene estos requisitos: R1 \(Uno\)[^]*solo con "id" y "cubre"/);
+    assert.equal((await C.usar('revisar_paso', { id: 'uno', cubre: ['R1', 'R2', 'R4'] })).e, false);
+    assert.equal(paso('uno').porCompletar, true, 'anotar los requisitos no completa el paso');
+    // Un plan anterior a esta versión no los tiene guardados: se anotan al volver a adjuntar la SPEC
+    const viejo = plan();
+    delete viejo.requisitos;
+    delete viejo.restoSpec;
+    guardarPlan(raiz, viejo);
+    assert.deepEqual([cobertura(plan()), cambiosSpec(raiz, plan())], [[], undefined]);
+    ponerSpec(raiz, plan().id, 'docs/req.md');
+    assert.deepEqual(estados(), { R1: 'pendiente', R2: 'pendiente', R4: 'pendiente' });
+    ponerSpec(raiz, plan().id);
+    assert.deepEqual(['requisitos' in plan(), 'cubre' in paso('uno')], [false, false]);
+    archivarActual(raiz, plan().id);
   }
   { // Pasos en cola: el agente no se queda esperando por uno sin decidir si el usuario ya ha respondido en otro
     const C = sesion('COLA'), D = sesion('COLA2');

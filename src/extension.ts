@@ -11,7 +11,7 @@ import { exportar } from './exportar';
 import { PlanEscrito, archivarActual, crearManual } from './manual';
 import { Edicion, deshacerCambio, editar, verUltimoCambio } from './edicion';
 import { Gesto, proponer, resolverPropuesta, verPropuesta } from './propuesta';
-import { archivoSpec, encargoSpec, ponerSpec, rutaSpec } from './spec';
+import { archivoSpec, cambiosSpec, cobertura, dejarFuera, encargoSpec, ponerSpec, resolverCambioSpec, leerRequisitos, rutaSpec } from './spec';
 import { AGENTE } from '#agente/agente';
 import { abrirConversacion, abrirSesionExistente, esConversacion, revisarAgente } from '#agente/abrir';
 import { DETALLE_ACTIVAR, actualizar, conectar, desconectar, incompatible } from '#agente/conexion';
@@ -141,7 +141,7 @@ export function activate(ctx: vscode.ExtensionContext) {
   /** Un plan del historial se muestra igual, pero en él no se decide nada. */
   function mostrar(r: string, plan: Plan, archivado = false) {
     const parados = archivado ? new Set<string>() : sinAtender(r, plan), alPulsar = !archivado && ajustes().get<boolean>('abrirSesionAlPulsar', true);
-    return { ...plan, specExiste: !!archivoSpec(r, plan), atendido: !archivado && !!plan.manual && atendido(r, plan), ultimoCambio: undefined, cambioPlan: archivado ? undefined : verUltimoCambio(plan), propuesta: undefined, nuevoOrden: archivado ? undefined : verPropuesta(r, plan), pasos: plan.pasos.map(p => {
+    return { ...plan, specExiste: !!archivoSpec(r, plan), cobertura: cobertura(plan), cambioSpec: archivado || plan.pasos.every(terminado) ? undefined : cambiosSpec(r, plan), atendido: !archivado && !!plan.manual && atendido(r, plan), ultimoCambio: undefined, cambioPlan: archivado ? undefined : verUltimoCambio(plan), propuesta: undefined, nuevoOrden: archivado ? undefined : verPropuesta(r, plan), pasos: plan.pasos.map(p => {
         const faltan = bloqueos(plan, p);
         const suya = sesionDelPaso(plan, p), enTerminal = !!suya && !!plan.terminales?.includes(suya.sesion);
         const decidible = !archivado && p.estado === 'pendiente' && !faltan.length;
@@ -480,10 +480,29 @@ export function activate(ctx: vscode.ExtensionContext) {
     if (!plan?.spec) throw new Error('el plan actual no tiene ninguna SPEC.');
     ponerSpec(r, plan.id);
   }
-  async function verSpec() {
-    const r = raiz(), abs = r && archivoSpec(r, viendo ? leerArchivado(r, viendo)?.plan : leerPlan(r));
+  /** Abre la SPEC, por el requisito que se pida si sigue en ella. */
+  async function verSpec(requisito?: string) {
+    const r = raiz(), plan = r && (viendo ? leerArchivado(r, viendo)?.plan : leerPlan(r)), abs = r && plan && archivoSpec(r, plan);
     if (!abs) throw new Error('esa SPEC ya no está en el proyecto.');
-    await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(abs), { viewColumn: vscode.ViewColumn.One, preview: false });
+    // Se busca en el documento de VS Code: puede tener cambios sin guardar, o tardar un momento en ver los del disco.
+    const doc = requisito === undefined ? undefined : await vscode.workspace.openTextDocument(abs);
+    const buscar = () => doc && leerRequisitos(doc.getText()).requisitos.find(x => x.id === requisito)?.linea;
+    let linea = buscar();
+    for (let i = 0; doc && linea === undefined && i < 20; i++) { await new Promise(ok => setTimeout(ok, 100)); linea = buscar(); }
+    await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(abs), { viewColumn: vscode.ViewColumn.One, preview: false, ...(linea === undefined ? {} : { selection: new vscode.Range(linea, 0, linea, 0) }) });
+  }
+  /** Lo que decide el usuario cuando la SPEC cambia a mitad del plan. */
+  async function decidirCambioSpec(planId: string, clave: string, contarlo: boolean) {
+    const r = raiz(), plan = r && leerPlan(r);
+    if (!plan) return;
+    if (contarlo) sinGuardar(r, [plan.spec!]);
+    try { resolverCambioSpec(r, planId, clave, contarlo); } finally { refrescar(true); }
+    if (contarlo && !atendido(r, plan)) await abrirAgente(CONTINUAR, 'para que ajuste el plan a la SPEC');
+  }
+  function decidirRequisito(planId: string, id: string, fuera: boolean) {
+    const r = raiz();
+    if (!r) return;
+    try { dejarFuera(r, planId, id, fuera); } finally { refrescar(true); }
   }
 
   /** Pone o quita la marca de crítico. El motivo es opcional. */
@@ -628,7 +647,9 @@ export function activate(ctx: vscode.ExtensionContext) {
       if (m.tipo === 'propuesta') void intentar(() => decidirPropuesta(m.plan, m.n, m.accion));
       if (m.tipo === 'crearPlan') void intentar(() => crearPlan(m.escrito, m.n));
       if (m.tipo === 'desdeSpec') void vscode.commands.executeCommand(`${AGENTE.prefijo}.desdeSpec`);
-      if (m.tipo === 'verSpec') void intentar(verSpec);
+      if (m.tipo === 'verSpec') void intentar(() => verSpec(m.id));
+      if (m.tipo === 'cambioSpec') void intentar(() => decidirCambioSpec(m.plan, m.clave, m.contarlo === true));
+      if (m.tipo === 'requisito') void intentar(() => decidirRequisito(m.plan, m.id, m.fuera === true));
       if (m.tipo === 'completar') void intentar(() => abrirAgente(CONTINUAR, 'para que complete tu plan'));
       if (m.tipo === 'continuar') void intentar(() => abrirAgente(CONTINUAR, 'para que continúe el plan'));
       if (m.tipo === 'abrirSesion') void intentar(() => abrirSesion(m.id));
@@ -922,5 +943,5 @@ export function activate(ctx: vscode.ExtensionContext) {
   const reloj = setInterval(refrescar, 500);
   ctx.subscriptions.push({ dispose: () => { clearInterval(reloj); probando?.parar(); salida?.dispose(); } });
 
-  return { agente: AGENTE, puntosDe, informe, planes: () => planesLista().map(a => [a.plan.id, a.plan.titulo]), paraPanel: () => paraPanel(vista()), vista, mandar, crearPlan, verSpec, commitPaso, pararPrueba: () => probando?.parar(), editarPlan, marcarPaso, moverPasos, decidirPropuesta, revertirCambio, abrirSesion, verSesion, verHallazgo, abrirFragmento, abrirArchivoPaso, verCambio, verCambios, deshacer, recuperar, verGuia, buscarSiToca, lista: () => pasosLista().map(p => [p.titulo, resumir(p, p.faltan.length > 0)[1]]), panelAbierto: () => !!panel };
+  return { agente: AGENTE, puntosDe, informe, planes: () => planesLista().map(a => [a.plan.id, a.plan.titulo]), paraPanel: () => paraPanel(vista()), vista, mandar, crearPlan, verSpec, decidirCambioSpec, decidirRequisito, commitPaso, pararPrueba: () => probando?.parar(), editarPlan, marcarPaso, moverPasos, decidirPropuesta, revertirCambio, abrirSesion, verSesion, verHallazgo, abrirFragmento, abrirArchivoPaso, verCambio, verCambios, deshacer, recuperar, verGuia, buscarSiToca, lista: () => pasosLista().map(p => [p.titulo, resumir(p, p.faltan.length > 0)[1]]), panelAbierto: () => !!panel };
 }

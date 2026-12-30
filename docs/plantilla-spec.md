@@ -104,7 +104,7 @@ Ejemplo: "D1. El CSV usa UTF-8 con BOM, separador ';' y las columnas numero, fec
 1. Lee la SPEC entera e investiga el proyecto antes de presentar el plan. No modifiques este archivo.
 2. Si hay preguntas abiertas, contradicciones o un requisito que no se puede comprobar, pregunta al usuario antes de presentar el plan. No lo supongas.
 3. Divide en pasos según el trabajo real. Un requisito puede necesitar varios pasos, y un paso puede cubrir varios requisitos.
-4. Empieza la descripción de cada paso con los requisitos que cubre, por ejemplo "Cubre R1 y R3.". Si solo prepara el terreno, indica para cuáles.
+4. Indica en "cubre" los requisitos de cada paso, también si solo prepara el terreno para ellos. Si la herramienta no tiene ese campo, empieza con ellos la descripción, por ejemplo "Cubre R1 y R3.".
 5. Lleva cada dato de la SPEC a su sitio en el plan:
    - La ruta de este archivo: a "spec". Si la herramienta no tiene ese campo, al contexto del plan.
    - Objetivo, decisiones, límites y fuera de alcance: al contexto del plan.
@@ -114,4 +114,4 @@ Ejemplo: "D1. El CSV usa UTF-8 con BOM, separador ';' y las columnas numero, fec
    - "Necesita": orienta las dependencias, con su motivo. Compruébalas en el código.
    - "Riesgo": a la marca de paso crítico, en los pasos donde pueda ocurrir.
    - "Lo hace": a quién se sugiere para el paso.
-6. Antes de presentar el plan, comprueba que cada requisito queda cubierto con todos sus "Se acepta si". Si dejas alguno fuera, dilo en el contexto y explica el motivo.
+6. Antes de presentar el plan, comprueba que cada requisito queda cubierto con todos sus "Se acepta si". Si alguno queda fuera porque lo dice esta SPEC o el usuario, ponlo en "sin_cubrir" con el motivo o, si la herramienta no tiene ese campo, en el contexto.

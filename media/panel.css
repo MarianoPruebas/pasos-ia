@@ -170,3 +170,11 @@ details { margin: 6px 0; }
 .plan-nuevo small { display: block; margin-top: 4px; }
 .plan-nuevo .acciones { margin-top: 16px; }
 .quienes .opcion:has(input:disabled) { opacity: .5; cursor: default; }
+.un-paso .resumen-requisitos { margin-left: 16px; }
+.faltan { display: inline-flex; vertical-align: bottom; align-items: center; gap: 4px; margin-left: 10px; color: var(--vscode-foreground); }
+.faltan .icono { color: var(--vscode-charts-yellow); }
+.requisito { padding: 10px 0; border-top: 1px solid var(--vscode-panel-border); }
+.requisito p { margin: 3px 0; }
+.requisito .acciones { margin: 8px 0 0; }
+.titulo-requisito { font-weight: 600; }
+.titulo-requisito .enlace { font-weight: inherit; text-align: left; }

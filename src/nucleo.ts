@@ -40,6 +40,8 @@ export interface Opinion {
 export const RIESGOS = { datos: 'puede perder o alterar datos', seguridad: 'afecta a la seguridad', dinero: 'mueve dinero', irreversible: 'no se puede deshacer o sale del proyecto', rompe: 'puede romper algo que ya se usa' };
 export interface Critico { riesgo?: keyof typeof RIESGOS; motivo: string }
 export interface Guia { texto: string; fragmentos: Fragmento[] }
+/** Un apartado numerado de la SPEC, como estaba al hacer el plan. "huella" cambia si cambia su texto. */
+export interface Requisito { id: string; titulo: string; huella: string }
 export interface Paso {
   id: string;
   titulo: string;
@@ -65,6 +67,8 @@ export interface Paso {
   /** Sesión del agente que lo está desarrollando. */
   sesion?: string;
   comentario?: string;
+  /** Requisitos de la SPEC que ayuda a cumplir. */
+  cubre?: string[];
   resumen?: string;
   /** Lo que el usuario pidió al aceptar el paso. */
   indicaciones?: string;
@@ -132,6 +136,13 @@ export interface Plan {
   unPaso?: string;
   /** Markdown del proyecto con la especificación de la que parte. */
   spec?: string;
+  /** Lo que decía la SPEC cuando se hizo el plan, para saber si ha cambiado. "restoSpec": lo que no es un requisito. */
+  requisitos?: Requisito[];
+  restoSpec?: string;
+  /** Requisitos que el plan no hace a propósito, con el motivo. */
+  fuera?: Record<string, string>;
+  /** Cambio de la SPEC que el agente aún no sabe: no debe seguir esperando sin leerlo. */
+  avisoSpec?: string;
   /** Sesiones que no están en VS Code, sino en una terminal. */
   terminales?: string[];
   /** El usuario cambió el plan en el diagrama. ediciones: lo que el agente aún no sabe. */

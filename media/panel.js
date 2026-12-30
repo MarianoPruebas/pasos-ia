@@ -37,6 +37,7 @@
   /** Plan que el usuario está escribiendo. */
   let nuevo;
   /** Reorganización que el usuario ha dejado de mirar, con su estado: si llega la evaluación, vuelve a salir. */
+  let viendoRequisitos = false;
   let ordenVisto, flechaDe, acabaDeArrastrar = false;
   const borradores = {}, elecciones = {};
   /** Cómo se comprobará cada paso, mientras se decide, y qué puntos manuales ha marcado el usuario. */
@@ -131,7 +132,9 @@
     return { arriba: r, abajo, todos: new Set([...r, ...abajo]) };
   }
 
+  /** Vuelve a mostrar el paso en el panel de la derecha. */
   function dejarOrden() {
+    viendoRequisitos = false;
     const x = datos.plan?.nuevoOrden;
     if (x) ordenVisto = claveOrden(x);
   }
@@ -183,7 +186,7 @@
       const quien = p.ejecutor ? icono(p.ejecutor, 'quien') : null;
       const estado = `${etiqueta}${p.ejecutor ? `. Lo hace: ${QUIEN[p.ejecutor]}` : ''}`;
       const cuerpo = el('button', {
-        className: 'cuerpo', id: `caja-${p.id}`, title: `${p.titulo}\n${estado}${p.critico ? `\nCrítico: ${porQueCritico(p)}` : ''}${p.comprobacion ? `\nSe comprueba: ${p.comprobacion}` : ''}${p.abreSesion ? '\nAl pulsar se abre su sesión' : ''}`,
+        className: 'cuerpo', id: `caja-${p.id}`, title: `${p.titulo}\n${estado}${p.critico ? `\nCrítico: ${porQueCritico(p)}` : ''}${p.comprobacion ? `\nSe comprueba: ${p.comprobacion}` : ''}${suyos(p).length ? `\nRequisitos: ${suyos(p).map(r => r.id).join(', ')}` : ''}${p.abreSesion ? '\nAl pulsar se abre su sesión' : ''}`,
         onclick: () => { if (acabaDeArrastrar) return; elegir(p.id, camino !== p.id); if (p.abreSesion) verSesion(p, true); },
       });
       cuerpo.setAttribute('aria-label', `${p.titulo}. ${p.critico ? 'Paso crítico. ' : ''}${estado}`);
@@ -326,7 +329,7 @@
   function barraOrden(x, viendo) {
     const [dibujo, texto, clase] = estadoOrden(x);
     const d = el('div', { className: `turno orden orden-${clase}` }, icono(dibujo, 'marca'), el('span', {}, el('strong', { textContent: 'Orden nuevo sin aplicar. ' }), `${texto}.`),
-      el('span', { className: 'grupo' }, viendo ? null : boton('secundario', 'Ver', () => { ordenVisto = undefined; if (edicion) edicion.oculta = true; pintar(); }, 'ctl-orden'), boton('secundario', 'Descartar', () => decidirOrden('descartar'), 'ctl-descartar')));
+      el('span', { className: 'grupo' }, viendo ? null : boton('secundario', 'Ver', () => { ordenVisto = undefined; viendoRequisitos = false; if (edicion) edicion.oculta = true; pintar(); }, 'ctl-orden'), boton('secundario', 'Descartar', () => decidirOrden('descartar'), 'ctl-descartar')));
     d.setAttribute('role', 'status');
     return d;
   }
@@ -355,6 +358,46 @@
     }
     acciones.append(b(x.caducada || x.veredicto === 'no_recomendable', 'Descartar', () => decidirOrden('descartar'), 'orden-descartar'));
     return el('section', { className: 'detalle' }, d, el('div', { className: 'pie' }, acciones));
+  }
+
+  // --- Requisitos de la SPEC ---
+
+  /** Los requisitos que cubre el paso y siguen en la SPEC. */
+  const suyos = p => (datos.plan.cobertura ?? []).filter(r => p.cubre?.includes(r.id));
+  const REQUISITO = { hecho: ['check', 'Hecho', 'bien'], en_marcha: ['giro', 'En marcha', 'curso'], pendiente: ['circulo', 'Pendiente', 'nada'], sin_cubrir: ['aviso', 'Ningún paso lo cubre', 'medio'], fuera: ['raya', 'Fuera de este plan', 'nada'] };
+  const verRequisito = r => {
+    const texto = r.titulo ? `${r.id}. ${r.titulo}` : r.id;
+    return datos.plan.specExiste ? Object.assign(boton('enlace', texto, () => vscode.postMessage({ tipo: 'verSpec', id: r.id })), { title: 'Abrir en la SPEC' }) : el('span', { textContent: texto });
+  };
+  function resumenRequisitos(plan) {
+    const cuentan = plan.cobertura.filter(r => r.estado !== 'fuera'), faltan = cuentan.filter(r => r.estado === 'sin_cubrir').length;
+    return el('span', { className: 'resumen-requisitos' }, Object.assign(boton('enlace', `Requisitos: ${cuentan.filter(r => r.estado === 'hecho').length} de ${cuentan.length} hechos`, () => { const ver = !viendoRequisitos; dejarOrden(); viendoRequisitos = ver; if (edicion) edicion.oculta = true; pintar(); }, 'ctl-requisitos'), { title: 'Ver qué paso cubre cada requisito' }),
+      faltan ? el('span', { className: 'faltan' }, icono('aviso'), `${faltan} sin cubrir`) : null);
+  }
+  function detalleRequisitos(plan) {
+    const irA = id => el('button', { className: 'enlace', textContent: plan.pasos.find(p => p.id === id).titulo, onclick: () => elegir(id, false) });
+    const decidir = (r, fuera) => vscode.postMessage({ tipo: 'requisito', plan: plan.id, id: r.id, fuera });
+    return el('section', { className: 'detalle' }, el('div', { className: 'contenido' }, el('h2', { textContent: 'Requisitos de la SPEC' }),
+      el('p', { className: 'texto', textContent: `Un requisito está hecho cuando terminan todos los pasos que lo cubren. Los relaciona ${AGENTE}: compruébalo al revisar.` }),
+      ...plan.cobertura.map(r => {
+        const [dibujo, texto, clase] = REQUISITO[r.estado];
+        const d = el('div', { className: 'requisito' }, el('p', { className: 'titulo-requisito' }, verRequisito(r)), el('p', { className: `estado orden-${clase}` }, icono(dibujo, 'marca'), el('span', { textContent: texto + (r.motivo ? `: ${r.motivo}` : '') })));
+        if (r.pasos.length) d.append(el('p', {}, r.pasos.length === 1 ? 'Paso: ' : 'Pasos: ', ...r.pasos.flatMap((id, i) => i ? [', ', irA(id)] : [irA(id)])));
+        if (!datos.archivado && r.estado === 'sin_cubrir') d.append(el('div', { className: 'acciones' }, boton('secundario', 'Añadir un paso...', () => editar('anadir', undefined, r), `req-anadir-${r.id}`), boton('secundario', 'Dejarlo fuera', () => decidir(r, true), `req-fuera-${r.id}`)));
+        if (!datos.archivado && r.estado === 'fuera') d.append(el('div', { className: 'acciones' }, boton('secundario', 'Incluirlo en el plan', () => decidir(r, false), `req-dentro-${r.id}`)));
+        return d;
+      })), el('div', { className: 'pie' }, el('div', { className: 'acciones' }, boton('secundario', 'Volver al paso', () => { dejarOrden(); pintar(); }, 'req-volver'))));
+  }
+  /** La SPEC ya no dice lo mismo que cuando se hizo el plan. */
+  function barraSpec(plan) {
+    const c = plan.cambioSpec, decidir = contarlo => () => vscode.postMessage({ tipo: 'cambioSpec', plan: plan.id, clave: c.clave, contarlo });
+    const frases = [['Modificados', c.cambiados], ['Nuevos', c.nuevos], ['Quitados', c.quitados]].filter(([, ids]) => ids.length).map(([t, ids]) => `${t}: ${ids.join(', ')}.`);
+    if (c.resto) frases.push(frases.length ? 'También cambia otro texto.' : plan.cobertura.length ? 'Los requisitos siguen igual.' : 'Puede afectar al plan.');
+    const d = el('div', { className: 'turno orden orden-medio' }, icono('aviso', 'marca'), el('span', {}, el('strong', { textContent: 'La SPEC ha cambiado. ' }), frases.join(' ')),
+      el('span', { className: 'grupo' }, Object.assign(boton('secundario', `Avisar a ${AGENTE}`, decidir(true), 'ctl-spec-avisar'), { title: 'Volverá a leer la SPEC y ajustará los pasos sin empezar' }),
+        Object.assign(boton('secundario', 'No afecta al plan', decidir(false), 'ctl-spec-ignorar'), { title: 'Quita este aviso y no cambia nada' })));
+    d.setAttribute('role', 'status');
+    return d;
   }
 
   /** Dónde caería lo que se arrastra: sobre otra caja o sobre una flecha. */
@@ -491,14 +534,15 @@
   const mandarEdicion = (e, n, rev = revisiones()) => vscode.postMessage({ tipo: 'editar', n, edicion: { plan: datos.plan.id, revisiones: rev, ...e } });
 
   /** Los archivos se escriben uno por línea. */
-  const textos = p => ({ titulo: p?.titulo ?? '', descripcion: p?.descripcion ?? '', comprobacion: p?.comprobacion ?? '', archivos: (p?.archivos ?? []).join('\n') });
+  const textos = p => ({ titulo: p?.titulo ?? '', descripcion: p?.descripcion ?? '', comprobacion: p?.comprobacion ?? '', archivos: (p?.archivos ?? []).join('\n'), ...(datos.plan.cobertura?.length ? { cubre: p ? suyos(p).map(r => r.id) : [] } : {}) });
   const juntar = (a, b) => ({
     titulo: `${a.titulo} y ${b.titulo[0].toLowerCase()}${b.titulo.slice(1)}`, descripcion: `${a.descripcion}\n\n${b.descripcion}`,
     comprobacion: [a.comprobacion, b.comprobacion].filter(Boolean).join('\n'), archivos: [...new Set([...a.archivos, ...b.archivos])].join('\n'),
+    ...(datos.plan.cobertura?.length ? { cubre: [...new Set([...suyos(a), ...suyos(b)].map(r => r.id))] } : {}),
   });
   const edicionActual = () => edicion?.plan === planId && !datos.archivado ? edicion : undefined;
 
-  function editar(tipo, p) {
+  function editar(tipo, p, requisito) {
     const abierta = edicionActual();
     if (abierta?.tocada) {
       // No se pierde lo escrito por abrir otra.
@@ -512,7 +556,9 @@
     if (tipo === 'modificar') Object.assign(e, { datos: textos(p), depende_de: [...p.depende_de] });
     // Sin elegir un paso, el nuevo va al final.
     if (tipo === 'anadir') Object.assign(e, { datos: textos(), depende_de: p ? [p.id] : pasos.filter(x => !pasos.some(y => y.depende_de.includes(x.id))).map(x => x.id), antes_de: [] });
-    if (tipo === 'dividir') Object.assign(e, { partes: [{ ...textos(p), comprobacion: '' }, { ...textos(), comprobacion: p.comprobacion ?? '' }], seguidas: true });
+    if (requisito) Object.assign(e.datos, { titulo: requisito.titulo, cubre: [requisito.id] });
+    viendoRequisitos = false;
+    if (tipo === 'dividir') Object.assign(e, { partes: [{ ...textos(p), comprobacion: '' }, { ...textos(), comprobacion: p.comprobacion ?? '', ...(datos.plan.cobertura?.length ? { cubre: suyos(p).map(r => r.id) } : {}) }], seguidas: true });
     if (tipo === 'mover') Object.assign(e, { tras: conOrden(datos.plan).find(x => x.id !== p.id && !p.depende_de.includes(x.id))?.id ?? pasos.find(x => x !== p).id, antes_de: '' });
     if (tipo === 'unir') { const q = unibles(datos.plan, p)[0]; Object.assign(e, { con: q.id, datos: juntar(p, q) }); }
     pintar();
@@ -583,7 +629,10 @@
     };
     const campos = (id, t) => [...campo(id, 'Título', t, 'titulo', 0), ...campo(id, 'Qué hay que hacer', t, 'descripcion', 4, plan.manual ? `Si lo dejas en blanco, lo completa ${AGENTE}` : ''),
       ...campo(id, 'Cómo se comprueba', t, 'comprobacion', 2, `Si lo dejas en blanco, lo completa ${AGENTE}`),
-      ...campo(id, 'Archivos, uno por línea', t, 'archivos', 3, `Si lo dejas en blanco, los completa ${AGENTE}`)];
+      ...campo(id, 'Archivos, uno por línea', t, 'archivos', 3, `Si lo dejas en blanco, los completa ${AGENTE}`),
+      ...(t.cubre ? [el('fieldset', { className: 'casillas' }, el('legend', { textContent: 'Requisitos que cubre' }), ...plan.cobertura.map(r => el('label', { className: 'opcion' },
+        el('input', { type: 'checkbox', id: `ed-${id}-req-${r.id}`, checked: t.cubre.includes(r.id), onchange: ev => { t.cubre = ev.target.checked ? [...t.cubre, r.id] : t.cubre.filter(x => x !== r.id); tocar(); } }),
+        el('span', { textContent: r.titulo ? `${r.id}. ${r.titulo}` : r.id }))))] : [])];
     const casillas = (id, texto, clave, pasos) => pasos.length ? el('fieldset', { className: 'casillas' }, el('legend', { textContent: texto }), ...pasos.map(p => el('label', { className: 'opcion' },
       el('input', { type: 'checkbox', id: `ed-${id}-${p.id}`, checked: e[clave].includes(p.id), onchange: ev => {
         e[clave] = ev.target.checked ? [...e[clave], p.id] : e[clave].filter(x => x !== p.id);
@@ -783,6 +832,7 @@
     if (sit === 'sin_abrir') d.append(el('p', { className: 'texto', textContent: `En ${EL_CHAT}, pulsa Enter para enviar el encargo.` }));
     if (p.comentario) d.append(el('h3', { textContent: 'Cambios que pediste' }), el('p', { className: 'texto', textContent: p.comentario }));
     if (p.comprobacion) d.append(el('h3', { textContent: 'Cómo se comprueba' }), el('p', { className: 'texto', textContent: p.comprobacion }));
+    if (suyos(p).length) d.append(el('h3', { textContent: 'Requisitos que cubre' }), el('ul', {}, ...suyos(p).map(r => el('li', {}, verRequisito(r)))));
     if (sit === 'comprobando') d.querySelector('.estado').after(el('p', {}, el('code', { textContent: p.comando })));
     else if (p.comando && !p.prueba && !p.decidible) d.append(el('p', {}, 'Al terminar se ejecuta ', el('code', { textContent: p.comando })));
     if (p.manual && !p.decidible && p.estado !== 'revision' && p.estado !== 'hecho') d.append(...puntos(p));
@@ -976,7 +1026,7 @@
     if (r && r.n === edicion?.n) {
       if (r.error) Object.assign(edicion, { error: r.error, enviando: false, oculta: false }); else edicion = undefined;
     }
-    if (plan.id !== planId) { planId = plan.id; elegido = undefined; menuDe = camino = zoom = ultimaEspera = undefined; antesPorId.clear(); }
+    if (plan.id !== planId) { planId = plan.id; elegido = undefined; menuDe = camino = zoom = ultimaEspera = undefined; viendoRequisitos = false; antesPorId.clear(); }
     // Lo nuevo que tiene al agente parado se elige solo, salvo que el usuario esté escribiendo.
     const espera = plan.pasos.filter(p => PARADOS.includes(situacion(p))).sort((a, b) => PARADOS.indexOf(situacion(a)) - PARADOS.indexOf(situacion(b)))[0];
     const claveEspera = espera && [espera.id, espera.revision, situacion(espera), espera.ronda, espera.prueba?.cuando, espera.peticion?.archivos].join('/');
@@ -988,7 +1038,8 @@
     const editando = edicionActual() && !edicion.oculta;
     if (pedido || nueva) dejarOrden();
     if (!x) ordenVisto = undefined;
-    const viendoOrden = x && !editando && ordenVisto !== claveOrden(x);
+    if (!plan.cobertura?.length) viendoRequisitos = false;
+    const viendoOrden = x && !editando && !viendoRequisitos && ordenVisto !== claveOrden(x);
     const p = plan.pasos.find(x => x.id === elegido) ?? pendientes(plan.pasos)[0] ?? plan.pasos[0];
     elegido = p.id;
     if (!plan.pasos.some(x => x.id === camino)) camino = undefined;
@@ -997,9 +1048,9 @@
     app.append(el('header', {}, el('h1', { textContent: plan.titulo }), el('span', { className: 'avance' }, criticos ? el('span', { className: 'criticos' }, icono('escudo', 'critico'), `${criticos} ${criticos === 1 ? 'crítico' : 'críticos'} por hacer`) : null, el('progress', { value: hechos, max: plan.pasos.length }), `${hechos} de ${plan.pasos.length} pasos`,
       Object.assign(boton('secundario', 'Exportar', () => vscode.postMessage({ tipo: 'exportar' }), 'ctl-exportar'), { title: 'Abrir el plan como documento Markdown' })),
       plan.unPaso && plan.pasos.length === 1 ? el('p', { className: 'un-paso', textContent: `Por qué es un solo paso: ${plan.unPaso}` }) : null,
-      plan.spec ? el('p', { className: 'un-paso' }, 'SPEC: ', plan.specExiste ? Object.assign(boton('enlace', plan.spec, () => vscode.postMessage({ tipo: 'verSpec' }), 'ctl-ver-spec'), { title: 'Abrir en el editor' }) : `${plan.spec} (ya no está en el proyecto)`) : null),
-      ...(aviso ? [aviso] : []), ...(datos.archivado ? [deHistorial(plan)] : [porCompletar(plan), porCompletar(plan) && !pendientes(plan.pasos).length ? null : turno(plan.pasos)].filter(Boolean)), ...(x ? [barraOrden(x, viendoOrden)] : []), el('main', {}, el('div', { className: 'mapa' }, diagrama(conOrden(plan)), controles()), divisor(),
-        editando ? edicion.tipo === 'mover' ? formularioMover(plan) : formulario(plan) : viendoOrden ? detalleOrden(x) : detalle(plan, p)));
+      plan.spec ? el('p', { className: 'un-paso' }, 'SPEC: ', plan.specExiste ? Object.assign(boton('enlace', plan.spec, () => vscode.postMessage({ tipo: 'verSpec' }), 'ctl-ver-spec'), { title: 'Abrir en el editor' }) : `${plan.spec} (ya no está en el proyecto)`, plan.cobertura?.length ? resumenRequisitos(plan) : null) : null),
+      ...(aviso ? [aviso] : []), ...(datos.archivado ? [deHistorial(plan)] : [porCompletar(plan), porCompletar(plan) && !pendientes(plan.pasos).length ? null : turno(plan.pasos)].filter(Boolean)), ...(plan.cambioSpec ? [barraSpec(plan)] : []), ...(x ? [barraOrden(x, viendoOrden)] : []), el('main', {}, el('div', { className: 'mapa' }, diagrama(conOrden(plan)), controles()), divisor(),
+        editando ? edicion.tipo === 'mover' ? formularioMover(plan) : formulario(plan) : viendoRequisitos ? detalleRequisitos(plan) : viendoOrden ? detalleOrden(x) : detalle(plan, p)));
     app.querySelector('main').style.setProperty('--ancho', prefs.ancho + 'px');
     // Un plan recién abierto se ajusta a la ventana, sin llegar a ser ilegible.
     if (zoom) aplicarZoom(); else ajustar(0.85);
@@ -1007,7 +1058,7 @@
     z.scrollLeft = sx; z.scrollTop = sy;
     if (pedido || nueva) document.getElementById(`caja-${p.id}`).scrollIntoView({ block: 'nearest', inline: 'nearest' });
     const det = app.querySelector('.contenido');
-    const clave = editando ? `edicion ${edicion.n}` : viendoOrden ? 'orden' : p.id;
+    const clave = editando ? `edicion ${edicion.n}` : viendoRequisitos ? 'requisitos' : viendoOrden ? 'orden' : p.id;
     det.dataset.id = clave;
     if (pasoAntes === clave) det.scrollTop = sd;
     const conMenu = plan.pasos.find(x => x.id === menuDe);

@@ -2,6 +2,8 @@
 import { AGENTE } from '#agente/agente';
 import type { Ejecutor, Estado, Paso, Plan } from './nucleo.ts';
 import { contarPrueba, terminado } from './nucleo.ts';
+import type { EstadoRequisito } from './spec.ts';
+import { cobertura } from './spec.ts';
 
 const QUIEN: Record<Ejecutor, string> = {
   agente: AGENTE.nombre, sesion: `${AGENTE.nombre}, en otra sesión`, humano: 'el desarrollador', guia: `el desarrollador, con una guía de ${AGENTE.nombre}`,
@@ -10,6 +12,7 @@ const ESTADO: Record<Estado, string> = {
   hecho: 'Hecho', omitido: 'Omitido', revision: 'En revisión', comprobando: 'Comprobándose', en_desarrollo: 'En desarrollo', aceptado: 'En desarrollo',
   preparando_guia: 'En desarrollo', pendiente: 'Pendiente', cambios: 'Pendiente',
 };
+const REQUISITO: Record<EstadoRequisito, string> = { hecho: 'hecho', en_marcha: 'en marcha', pendiente: 'pendiente', sin_cubrir: 'sin cubrir', fuera: 'fuera del plan' };
 const linea = (s: string) => s.replace(/\s+/g, ' ').trim();
 // Lo que Markdown o Mermaid interpretarían dentro de un título.
 const titulo = (s: string) => linea(s).replace(/[\\`*_[\]<>#|]/g, '\\$&');
@@ -29,9 +32,13 @@ export function exportar(plan: Plan): string {
   if (plan.spec) partes.push(`**SPEC:** ${codigo(plan.spec)}`);
   if (plan.contexto) partes.push(plan.contexto);
   if (plan.unPaso && plan.pasos.length === 1) partes.push(`**Por qué es un solo paso:** ${linea(plan.unPaso)}`);
+  const requisitos = cobertura(plan), numero = (id: string) => plan.pasos.findIndex(p => p.id === id) + 1;
+  if (requisitos.length) partes.push(`**Requisitos:**\n\n${requisitos.map(r => `- **${r.id}**${r.titulo ? ` ${titulo(r.titulo)}` : ''}: ${REQUISITO[r.estado]}${r.motivo ? ` (${linea(r.motivo)})` : ''}${r.pasos.length ? `. ${r.pasos.length === 1 ? 'Paso' : 'Pasos'} ${r.pasos.map(numero).join(', ')}` : ''}`).join('\n')}`);
   partes.push(diagrama(plan.pasos));
   plan.pasos.forEach((p, i) => {
     partes.push(`## ${i + 1}. ${titulo(p.titulo)}`, `**${ESTADO[p.estado]}**${p.ejecutor && p.estado !== 'omitido' ? `. Lo ${p.estado === 'hecho' ? 'hizo' : 'hace'} ${QUIEN[p.ejecutor]}.` : ''}`, p.descripcion);
+    const suyos = requisitos.filter(r => p.cubre?.includes(r.id));
+    if (suyos.length) partes.push(`**Cubre:** ${suyos.map(r => r.id).join(', ')}`);
     if (p.critico) partes.push(`**Paso crítico**${p.critico.motivo ? `: ${linea(p.critico.motivo)}` : '.'}`);
     const entregado = p.estado === 'hecho' || p.estado === 'revision';
     if (entregado && p.resumen) partes.push(`**Resultado:** ${p.resumen}`);
