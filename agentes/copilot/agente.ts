@@ -1,7 +1,7 @@
 // Todo lo que distingue a la versión para GitHub Copilot. El código común lo importa como #agente/agente.
 export const AGENTE = {
   /** Al publicar una versión solo hay que cambiar el número aquí. */
-  version: '0.6.0',
+  version: '0.6.1',
   paquete: 'stepnod-copilot',
   repo: 'MarianoPruebas/stepnod-copilot',
   /** Nombre completo de la extensión, y el que se usa dentro de una frase. */

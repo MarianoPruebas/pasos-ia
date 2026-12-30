@@ -1,7 +1,7 @@
 // Todo lo que distingue a la versión para Claude Code. El código común lo importa como #agente/agente.
 export const AGENTE = {
   /** Al publicar una versión solo hay que cambiar el número aquí. */
-  version: '0.17.0',
+  version: '0.17.1',
   paquete: 'pasos-ia',
   repo: 'MarianoPruebas/pasos-ia',
   /** Nombre completo de la extensión, y el que se usa dentro de una frase. */

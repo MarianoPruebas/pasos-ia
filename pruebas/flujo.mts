@@ -33,6 +33,12 @@ const enEstado = async (id: string, estado: string) => {
   for (let i = 0; i < 150 && paso(id).estado !== estado; i++) await espera(100);
   assert.equal(paso(id).estado, estado);
 };
+/** Espera a que el agente esté pidiendo la aprobación de ese paso. */
+const enEspera = async (id: string) => {
+  for (let i = 0; i < 150 && !paso(id).esperando; i++) await espera(100);
+  assert.equal(paso(id).esperando, true);
+};
+const reabrir = (id: string) => { const p = plan(); reiniciar(p.pasos.find(x => x.id === id)!); guardarPlan(raiz, p); };
 const orden = (id: string, accion: string, x = {}) => ordenar(raiz, { plan: plan().id, id, revision: paso(id).revision, accion, ...x } as any);
 const def = (id: string, depende_de: string[] = [], archivos: string[] = []) => ({ id, titulo: id, descripcion: 'desc ' + id, comprobacion: 'prueba ' + id, archivos, depende_de: depende_de.map(d => ({ id: d, motivo: 'usa ' + d })) });
 
@@ -955,6 +961,65 @@ try {
     assert.match((await S.usar('esperar_avances')).t, /Ha quitado la SPEC "docs\/spec ñ\.md"/);
     orden('s2', 'omitir'); orden('s3', 'omitir');
     assert.throws(() => ponerSpec(raiz, plan().id, 'docs/otra.MD'), /ya está terminado/);
+  }
+  { // Pasos en cola: el agente no se queda esperando por uno sin decidir si el usuario ya ha respondido en otro
+    const C = sesion('COLA'), D = sesion('COLA2');
+    /** Lo que responde, o "sigue esperando" si no lo hace en un tiempo prudencial. */
+    const pronto = (r: Promise<{ t: string }>) => Promise.race([r.then(x => x.t), espera(6000).then(() => 'sigue esperando')]);
+    await C.usar('ver_reglas');
+    assert.equal((await C.usar('presentar_plan', { titulo: 'Cola', contexto: 'c', pasos: ['q1', 'q2', 'q3', 'q4', 'q5'].map(x => def(x, [], [x + '.ts'])) })).e, false);
+    orden('q1', 'aceptar', { ejecutor: 'agente' });
+    await C.usar('solicitar_aprobacion', { id: 'q1' });
+    // Se acepta q3 mientras hace q1: al acabar, es lo primero que se le ofrece
+    orden('q3', 'aceptar', { ejecutor: 'agente' });
+    assert.match((await C.usar('completar_paso', { id: 'q1', resumen: 'r', resultado: 'ok' })).t, /disponibles: q3, q2, q4, q5\. Usa solicitar_aprobacion con "q3"/);
+    // Aunque pida otro, no se queda esperando por él
+    assert.match(await pronto(C.usar('solicitar_aprobacion', { id: 'q2' })), /TODAVÍA SIN DECIDIR[^]*con "q3"/);
+    assert.deepEqual([paso('q2').estado, paso('q2').esperando], ['pendiente', false], 'no parece que el agente espere por él');
+    assert.match((await C.usar('solicitar_aprobacion', { id: 'q3' })).t, /^APROBADO/);
+    await C.usar('completar_paso', { id: 'q3', resumen: 'r', resultado: 'ok' });
+    // Se acepta otro cuando ya estaba esperando
+    let r = C.usar('solicitar_aprobacion', { id: 'q2' });
+    await enEspera('q2');
+    orden('q4', 'aceptar', { ejecutor: 'agente' });
+    assert.match(await pronto(r), /TODAVÍA SIN DECIDIR[^]*con "q4"/);
+    assert.equal(paso('q2').esperando, false);
+    // Si acepta los dos, se hace el que se pidió y el otro sigue en cola
+    orden('q2', 'aceptar', { ejecutor: 'agente' });
+    assert.match(await pronto(C.usar('solicitar_aprobacion', { id: 'q2' })), /^APROBADO[^]*"q2"/);
+    assert.match((await C.usar('completar_paso', { id: 'q2', resumen: 'r', resultado: 'ok' })).t, /disponibles: q4, q5\. Usa solicitar_aprobacion con "q4"/);
+    await C.usar('solicitar_aprobacion', { id: 'q4' });
+    await C.usar('completar_paso', { id: 'q4', resumen: 'r', resultado: 'ok' });
+    // Lo mismo si pide cambios o una guía en otro paso
+    assert.equal((await C.usar('presentar_plan', { titulo: 'Cola 2', contexto: 'c', pasos: [def('w1', [], ['w1.ts']), def('w2', [], ['w2.ts']), def('w3', [], ['w3.ts'])] })).e, false);
+    r = C.usar('solicitar_aprobacion', { id: 'w1' });
+    await enEspera('w1');
+    orden('w2', 'cambios', { comentario: 'más corto' });
+    assert.match(await pronto(r), /TODAVÍA SIN DECIDIR[^]*con "w2"/);
+    assert.match((await C.usar('solicitar_aprobacion', { id: 'w2' })).t, /CAMBIOS PEDIDOS[^]*más corto/);
+    await C.usar('revisar_paso', { id: 'w2', descripcion: 'corto' });
+    r = C.usar('solicitar_aprobacion', { id: 'w1' });
+    await enEspera('w1');
+    orden('w3', 'aceptar', { ejecutor: 'guia' });
+    assert.match(await pronto(r), /TODAVÍA SIN DECIDIR[^]*la guía de: w3/);
+    await C.usar('entregar_guia', { id: 'w3', guia: 'g', fragmentos: [] });
+    // Lo que se delega en otros no interrumpe, y otra sesión no se lleva la cola de quien lleva el plan
+    r = C.usar('solicitar_aprobacion', { id: 'w1' });
+    await enEspera('w1');
+    orden('w2', 'aceptar', { ejecutor: 'sesion' });
+    await espera(900);
+    assert.equal(paso('w1').esperando, true);
+    orden('w2', 'reasignar');
+    orden('w1', 'omitir');
+    assert.match(await pronto(r), /OMITIDO/);
+    orden('w2', 'aceptar', { ejecutor: 'agente' });
+    reabrir('w1');
+    const ajena = D.usar('solicitar_aprobacion', { id: 'w1' });
+    await enEspera('w1');
+    await espera(900);
+    assert.equal(paso('w1').esperando, true);
+    orden('w1', 'omitir');
+    assert.doesNotMatch(await pronto(ajena), /TODAVÍA SIN DECIDIR|sigue esperando/);
   }
   console.log('OK: servidores y hook de ' + AGENTE.producto);
 } finally {

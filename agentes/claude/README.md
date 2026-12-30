@@ -24,6 +24,8 @@ Desde la versión 0.5, Pasos IA busca versiones nuevas en GitHub cada 6 horas y 
 3. Abre una conversación **nueva** de Claude Code y pide un desarrollo.
 4. Cuando aparezca el diagrama, pulsa una caja para ver el detalle, elige quién hace el paso y pulsa **Aceptar paso**. También puedes **Pedir cambios** u **Omitir**. El botón **▾** de cada caja ofrece las mismas opciones sin salir del diagrama.
 
+Puedes aceptar varios pasos seguidos: Claude los hace de uno en uno, y los que ya has aceptado van antes que los que todavía no has decidido. Si pediste revisar un paso, espera a tu respuesta antes de seguir con la cola.
+
 ### Crear el plan a mano
 
 Si prefieres decidir tú los pasos, pulsa **Crear un plan a mano** en el diagrama vacío o en la barra lateral, o ejecuta **Pasos IA: Crear un plan a mano**. Escribe qué quieres conseguir y los pasos, uno por línea. Puedes pegar una lista: se quitan los números y las viñetas.

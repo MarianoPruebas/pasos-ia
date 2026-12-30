@@ -217,6 +217,10 @@ function buscar(id: string): { plan: Plan; paso: Paso } {
   return { plan, paso };
 }
 
+/** Pasos en los que el usuario ya ha respondido y falta que actúe la sesión que lleva el plan: van antes que los que aún no ha decidido. */
+const respondidos = (plan: Plan) => plan.pasos.filter(p => p.estado === 'preparando_guia'
+  || ((p.estado === 'cambios' || (p.estado === 'aceptado' && p.ejecutor === 'agente')) && !bloqueos(plan, p).length));
+
 /** Qué le toca a la sesión que lleva el plan. "esperar" indica que todo depende de otros. */
 function siguiente(plan: Plan, sesion?: string): { t: string; esperar: boolean } {
   const ajenos = plan.pasos.filter(p => p.estado === 'hecho' && p.ejecutor && p.ejecutor !== 'agente');
@@ -227,16 +231,15 @@ function siguiente(plan: Plan, sesion?: string): { t: string; esperar: boolean }
   if (propio) return { t: `Tienes "${propio.id}" en desarrollo. Termínalo con completar_paso.${hechos}`, esperar: false };
   const revisando = enRevision(plan, sesion);
   if (revisando) return { t: `"${revisando.id}" está entregado y falta su comprobación o la revisión del usuario. Llama a completar_paso con ese id para esperar su respuesta.${hechos}`, esperar: false };
-  const guias = plan.pasos.filter(p => p.estado === 'preparando_guia').map(p => p.id);
+  const listos = respondidos(plan), guias = listos.filter(p => p.estado === 'preparando_guia').map(p => p.id), cola = listos.filter(p => p.estado !== 'preparando_guia').map(p => p.id);
   const incompletos = plan.manual ? plan.pasos.filter(p => p.estado === 'pendiente' && p.porCompletar).map(p => p.id) : [];
-  if (!guias.length && incompletos.length) return { esperar: false, t: `El usuario ha escrito estos pasos sin todos sus datos: ${incompletos.join(', ')}. Investiga el proyecto y complétalos todos con revisar_paso (descripcion, comprobacion y archivos) antes de solicitar ninguna aprobación, para que vea el plan entero.${hechos}` };
-  const libres = plan.pasos.filter(p => !bloqueos(plan, p).length
-    && (p.estado === 'pendiente' || p.estado === 'cambios' || (p.estado === 'aceptado' && p.ejecutor === 'agente'))).map(p => p.id);
+  if (!listos.length && incompletos.length) return { esperar: false, t: `El usuario ha escrito estos pasos sin todos sus datos: ${incompletos.join(', ')}. Investiga el proyecto y complétalos todos con revisar_paso (descripcion, comprobacion y archivos) antes de solicitar ninguna aprobación, para que vea el plan entero.${hechos}` };
+  const libres = [...cola, ...plan.pasos.filter(p => p.estado === 'pendiente' && !bloqueos(plan, p).length).map(p => p.id)];
   if (guias.length || libres.length) {
     for (const id of guias) contados.add(id);
     return { esperar: false, t: [
       guias.length ? `El usuario espera la guía de: ${guias.join(', ')}. Usa entregar_guia.` : '',
-      libres.length ? `Pasos disponibles: ${libres.join(', ')}. Usa solicitar_aprobacion con el siguiente.` : '',
+      libres.length ? `Pasos disponibles: ${libres.join(', ')}. Usa solicitar_aprobacion con ${cola.length ? `"${cola[0]}": el usuario ya ha respondido en ese paso` : 'el siguiente'}.` : '',
     ].filter(Boolean).join(' ') + hechos };
   }
   return { t: `El resto depende de pasos que hacen otros (${plan.pasos.filter(enMarcha).map(p => p.id).join(', ')}). Llama a esperar_avances.`, esperar: true };
@@ -513,6 +516,11 @@ async function solicitar({ a, sesion, cancelada }: Llamada): Promise<string> {
       const faltan = bloqueos(plan, paso);
       if (faltan.length) throw new Error(`Antes deben terminar: ${faltan.join(', ')}. ${siguiente(plan, sesion).t}`);
       if (paso.porCompletar) throw new Error(`El usuario ha escrito "${paso.id}" sin todos sus datos. Complétalo con revisar_paso (descripcion, comprobacion y archivos), sin cambiar lo que pide, y vuelve a solicitar su aprobación.`);
+      // No se espera por un paso sin decidir mientras haya otro en el que el usuario ya ha respondido.
+      if (plan.autor === sesion && respondidos(plan).length) {
+        if (paso.esperando) { paso.esperando = false; guardarPlan(RAIZ, plan); }
+        return { planId: plan.id, r: `"${paso.id}" está TODAVÍA SIN DECIDIR: no lo hagas aún. ${siguiente(plan, sesion).t} Vuelve a "${paso.id}" después.` };
+      }
       if (!paso.esperando) { paso.esperando = true; guardarPlan(RAIZ, plan); }
     }
     return { planId: plan.id, r };
@@ -523,7 +531,7 @@ async function solicitar({ a, sesion, cancelada }: Llamada): Promise<string> {
     if (Date.now() > limite) return 'El usuario aún no ha decidido. Vuelve a llamar a solicitar_aprobacion con el mismo id.';
     await pausa(sesion);
     const { plan, paso } = buscar(id); // lectura sin cerrojo: solo se bloquea cuando hay novedades
-    if (cancelada() || plan.id !== planId || paso.estado !== 'pendiente' || !paso.esperando) r = intento(planId).r;
+    if (cancelada() || plan.id !== planId || paso.estado !== 'pendiente' || !paso.esperando || (plan.autor === sesion && respondidos(plan).length)) r = intento(planId).r;
     else if (porEvaluar(plan, sesion)) return antesEvaluar('solicitar_aprobacion');
   }
   return r;
